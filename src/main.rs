@@ -25,6 +25,14 @@ fn app() -> Html {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 fn main() {
     yew::Renderer::<App>::new().render();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+    eprintln!(
+        "This is a WebAssembly (Yew) app. Run it with `trunk serve` (or build for wasm32-unknown-unknown)."
+    );
 }

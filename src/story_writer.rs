@@ -1,5 +1,4 @@
 use yew::prelude::*;
-// use_effect_with_deps is not available in yew 0.21+, use use_effect instead
 use crate::story_form::StoryInfo;
 use wasm_bindgen_futures::spawn_local;
 use gloo_net::http::Request;
@@ -10,6 +9,42 @@ pub struct StoryWriterProps {
     pub story_info: StoryInfo,
     pub paragraphs: UseStateHandle<Vec<String>>,
     pub set_paragraphs: UseStateSetter<Vec<String>>,
+}
+
+async fn fetch_ai_suggestions(prompt: String) -> Vec<String> {
+    let api_url = "https://api-inference.huggingface.co/models/gpt2";
+    let body = serde_json::json!({"inputs": prompt});
+    let req = Request::post(api_url)
+        .header("Content-Type", "application/json");
+    let req = match req.body(body.to_string()) {
+        Ok(r) => r,
+        Err(_) => return vec!["[Failed to build request body]".to_string()],
+    };
+
+    match req.send().await {
+        Ok(r) => {
+            let json: serde_json::Value = r.json().await.unwrap_or_default();
+            let mut ai_suggestions = vec![];
+            if let Some(arr) = json.as_array() {
+                for obj in arr {
+                    if let Some(txt) = obj.get("generated_text").and_then(|v| v.as_str()) {
+                        for para in txt.split("\n\n") {
+                            let trimmed = para.trim();
+                            if !trimmed.is_empty() {
+                                ai_suggestions.push(trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            if ai_suggestions.is_empty() {
+                vec!["[AI did not return suggestions]".to_string()]
+            } else {
+                ai_suggestions
+            }
+        }
+        Err(_) => vec!["[Failed to fetch AI suggestions]".to_string()],
+    }
 }
 
 #[function_component(StoryWriter)]
@@ -38,105 +73,17 @@ pub fn story_writer(props: &StoryWriterProps) -> Html {
         prompt
     }
 
-    // Async fetch from Hugging Face Inference API (GPT-2)
-    let fetch_suggestions = {
-        let suggestions = suggestions.clone();
-        let story_info = props.story_info.clone();
-        let paragraphs = (*props.paragraphs).clone();
-        move || {
-            let suggestions = suggestions.clone();
-            let prompt = build_prompt(&story_info, &paragraphs);
-            spawn_local(async move {
-                let api_url = "https://api-inference.huggingface.co/models/gpt2";
-                let body = serde_json::json!({"inputs": prompt});
-                let mut req = Request::post(api_url)
-                    .header("Content-Type", "application/json");
-                let req = match req.body(body.to_string()) {
-                    Ok(r) => r,
-                    Err(_) => {
-                        suggestions.set(vec!["[Failed to build request body]".to_string()]);
-                        return;
-                    }
-                };
-                let resp = req.send().await;
-                match resp {
-                    Ok(r) => {
-                        let json: serde_json::Value = r.json().await.unwrap_or_default();
-                        let mut ai_suggestions = vec![];
-                        if let Some(arr) = json.as_array() {
-                            for obj in arr {
-                                if let Some(txt) = obj.get("generated_text").and_then(|v| v.as_str()) {
-                                    // Split into paragraphs if possible
-                                    for para in txt.split("\n\n") {
-                                        let trimmed = para.trim();
-                                        if !trimmed.is_empty() {
-                                            ai_suggestions.push(trimmed.to_string());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if ai_suggestions.is_empty() {
-                            ai_suggestions.push("[AI did not return suggestions]".to_string());
-                        }
-                        suggestions.set(ai_suggestions);
-                    },
-                    Err(_) => {
-                        suggestions.set(vec!["[Failed to fetch AI suggestions]".to_string()]);
-                    }
-                }
-            });
-        }
-    };
-
     // Fetch suggestions on mount and whenever paragraphs/story_info changes
     {
         let suggestions = suggestions.clone();
         let story_info = props.story_info.clone();
         let paragraphs = (*props.paragraphs).clone();
-        use_effect(move || {
+        use_effect_with((story_info, paragraphs), move |(story_info, paragraphs)| {
             let suggestions = suggestions.clone();
-            let story_info = story_info.clone();
-            let paragraphs = paragraphs.clone();
+            let prompt = build_prompt(story_info, paragraphs);
             spawn_local(async move {
-                let prompt = build_prompt(&story_info, &paragraphs);
-                let api_url = "https://api-inference.huggingface.co/models/gpt2";
-                let body = serde_json::json!({"inputs": prompt});
-                let mut req = Request::post(api_url)
-                    .header("Content-Type", "application/json");
-                let req = match req.body(body.to_string()) {
-                    Ok(r) => r,
-                    Err(_) => {
-                        suggestions.set(vec!["[Failed to build request body]".to_string()]);
-                        return;
-                    }
-                };
-                let resp = req.send().await;
-                match resp {
-                    Ok(r) => {
-                        let json: serde_json::Value = r.json().await.unwrap_or_default();
-                        let mut ai_suggestions = vec![];
-                        if let Some(arr) = json.as_array() {
-                            for obj in arr {
-                                if let Some(txt) = obj.get("generated_text").and_then(|v| v.as_str()) {
-                                    for para in txt.split("\n\n") {
-                                        let trimmed = para.trim();
-                                        if !trimmed.is_empty() {
-                                            ai_suggestions.push(trimmed.to_string());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if ai_suggestions.is_empty() {
-                            ai_suggestions.push("[AI did not return suggestions]".to_string());
-                        }
-                        suggestions.set(ai_suggestions);
-                    },
-                    Err(_) => {
-                        suggestions.set(vec!["[Failed to fetch AI suggestions]".to_string()]);
-                    }
-                }
+                let ai_suggestions = fetch_ai_suggestions(prompt).await;
+                suggestions.set(ai_suggestions);
             });
             || ()
         });
