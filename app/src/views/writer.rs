@@ -101,6 +101,7 @@ pub fn writer(props: &WriterProps) -> Html {
     let draft = use_state(|| store::load_draft(&props.story.id));
     let suggestions = use_state(|| SuggestState::Loading);
     let regenerate = use_state(|| 0u32);
+    let summary_refresh = use_state(|| false);
     let copied_idx = use_state(|| None::<usize>);
     let copy_failed_idx = use_state(|| None::<usize>);
     let summary_notice = use_state(|| None::<String>);
@@ -113,15 +114,18 @@ pub fn writer(props: &WriterProps) -> Html {
     {
         let suggestions = suggestions.clone();
         let summary_notice = summary_notice.clone();
+        let summary_refresh = summary_refresh.clone();
         let seq = seq.clone();
         let on_update = props.on_update.clone();
         let story_snapshot = props.story.clone();
+        let summary_refresh_requested = *summary_refresh;
         let deps = (
             props.story.paragraphs.clone(),
             props.settings.clone(),
             *regenerate,
+            *summary_refresh,
         );
-        use_effect_with(deps, move |(paragraphs, settings, _)| {
+        use_effect_with(deps, move |(paragraphs, settings, _, _)| {
             let my = {
                 let mut guard = seq.borrow_mut();
                 *guard += 1;
@@ -132,6 +136,7 @@ pub fn writer(props: &WriterProps) -> Html {
 
             let suggestions = suggestions.clone();
             let summary_notice = summary_notice.clone();
+            let summary_refresh = summary_refresh.clone();
             let seq = seq.clone();
             let on_update = on_update.clone();
             let story_snapshot = story_snapshot.clone();
@@ -145,12 +150,13 @@ pub fn writer(props: &WriterProps) -> Html {
                 // Rolling summary: lazy first, then every 4th paragraph, and
                 // only when an AI provider is actually configured.
                 if !settings.api_key.trim().is_empty()
-                    && summary::summary_due(
-                        &story_snapshot.summary,
-                        story_snapshot.summary_at,
-                        &paragraphs,
-                        prompt::CONTEXT_CHAR_LIMIT,
-                    )
+                    && (summary_refresh_requested
+                        || summary::summary_due(
+                            &story_snapshot.summary,
+                            story_snapshot.summary_at,
+                            &paragraphs,
+                            prompt::CONTEXT_CHAR_LIMIT,
+                        ))
                 {
                     let summary_seq = seq.clone();
                     let summary_notice = summary_notice.clone();
@@ -158,6 +164,7 @@ pub fn writer(props: &WriterProps) -> Html {
                     let summary_update = on_update.clone();
                     let summary_settings = settings.clone();
                     let summary_paragraphs = paragraphs.clone();
+                    let summary_refresh = summary_refresh.clone();
                     spawn_local(async move {
                         let (system, user) = summary::build_summary_request(
                             &summary_story.info,
@@ -173,6 +180,7 @@ pub fn writer(props: &WriterProps) -> Html {
                                 updated.summary = summary::clamp_summary(&text);
                                 updated.summary_at = summary_paragraphs.len();
                                 summary_update.emit(updated);
+                                summary_refresh.set(false);
                                 summary_notice.set(None);
                             }
                             Err(_) => {
@@ -183,6 +191,7 @@ pub fn writer(props: &WriterProps) -> Html {
                                 let mut updated = summary_story.clone();
                                 updated.summary_at = summary_paragraphs.len();
                                 summary_update.emit(updated);
+                                summary_refresh.set(false);
                                 summary_notice.set(Some(
                                     "Story summary refresh failed — keeping the previous summary."
                                         .to_string(),
@@ -340,6 +349,7 @@ pub fn writer(props: &WriterProps) -> Html {
         let draft = draft.clone();
         let editing_index = editing_index.clone();
         let draft_before_edit = draft_before_edit.clone();
+        let summary_refresh = summary_refresh.clone();
         move |text: String| {
             let trimmed = text.trim().to_string();
             if trimmed.is_empty() {
@@ -360,6 +370,7 @@ pub fn writer(props: &WriterProps) -> Html {
             }
             if replaced {
                 suggestions.set(SuggestState::Loading);
+                summary_refresh.set(true);
                 on_update.emit(story);
             }
 
