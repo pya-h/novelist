@@ -1,6 +1,6 @@
 use crate::ai;
-use crate::domain::{Settings, Story, format_updated, now_ms};
-use crate::{prompt, suggestion_engine, summary};
+use crate::domain::{Settings, Story, clamp_suggestions, format_updated, now_ms};
+use crate::{prompt, store, suggestion_engine, summary};
 use gloo_timers::callback::Timeout;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlTextAreaElement;
@@ -26,7 +26,7 @@ enum SuggestState {
 
 #[function_component(Writer)]
 pub fn writer(props: &WriterProps) -> Html {
-    let draft = use_state(String::new);
+    let draft = use_state(|| store::load_draft(&props.story.id));
     let suggestions = use_state(|| SuggestState::Loading);
     let regenerate = use_state(|| 0u32);
     let copied_idx = use_state(|| None::<usize>);
@@ -62,10 +62,11 @@ pub fn writer(props: &WriterProps) -> Html {
             let on_update = on_update.clone();
             let story_snapshot = story_snapshot.clone();
             let info = story_snapshot.info.clone();
+            let summary = story_snapshot.summary.clone();
             let paragraphs = paragraphs.clone();
             let settings = settings.clone();
             let handle = Timeout::new(SUGGEST_DEBOUNCE_MS, move || {
-                let num = settings.num_suggestions.max(1);
+                let num = clamp_suggestions(settings.num_suggestions);
 
                 // Rolling summary: lazy first, then every 4th paragraph, and
                 // only when an AI provider is actually configured.
@@ -107,8 +108,10 @@ pub fn writer(props: &WriterProps) -> Html {
                                 // Keep the previous summary and record the
                                 // attempt, so a flaky provider is retried only
                                 // after the next few paragraphs.
-                                let mut updated = summary_story.clone();
-                                updated.summary_at = summary_paragraphs.len();
+                                // Note: we do NOT update summary_at here, so the
+                                // next summary_due check can correctly decide when
+                                // to retry (see summary_due logic).
+                                let updated = summary_story.clone();
                                 summary_update.emit(updated);
                                 summary_notice.set(Some(
                                     "Story summary refresh failed — keeping the previous summary."
@@ -134,7 +137,7 @@ pub fn writer(props: &WriterProps) -> Html {
                         return;
                     }
 
-                    let user = prompt::build_user_prompt(&info, "", &paragraphs, num);
+                    let user = prompt::build_user_prompt(&info, &summary, &paragraphs, num);
                     match ai::chat(&settings, prompt::build_system_prompt(), &user).await {
                         Ok(text) => {
                             if is_stale() {
@@ -171,9 +174,13 @@ pub fn writer(props: &WriterProps) -> Html {
 
     let on_draft = {
         let draft = draft.clone();
+        let story_id = props.story.id.clone();
         Callback::from(move |e: InputEvent| {
             let area: HtmlTextAreaElement = e.target_unchecked_into();
-            draft.set(area.value());
+            let value = area.value();
+            // written through immediately: a reload must not lose the sentence
+            store::save_draft(&story_id, &value);
+            draft.set(value);
         })
     };
 
@@ -182,6 +189,7 @@ pub fn writer(props: &WriterProps) -> Html {
         let snapshot = props.story.clone();
         let suggestions = suggestions.clone();
         let on_update = props.on_update.clone();
+        let story_id = props.story.id.clone();
         move |text: String| {
             let text = text.trim().to_string();
             if text.is_empty() {
@@ -192,6 +200,7 @@ pub fn writer(props: &WriterProps) -> Html {
             story.touch(now_ms());
             suggestions.set(SuggestState::Loading);
             on_update.emit(story);
+            store::save_draft(&story_id, "");
             draft.set(String::new());
         }
     };
@@ -215,7 +224,13 @@ pub fn writer(props: &WriterProps) -> Html {
             }
             copied_idx.set(Some(idx));
             let copied_idx = copied_idx.clone();
-            Timeout::new(COPY_FEEDBACK_MS, move || copied_idx.set(None)).forget();
+            Timeout::new(COPY_FEEDBACK_MS, move || {
+                // a second copy must not have its feedback cleared by the first timer
+                if *copied_idx == Some(idx) {
+                    copied_idx.set(None);
+                }
+            })
+            .forget();
         })
     };
 
@@ -270,7 +285,8 @@ pub fn writer(props: &WriterProps) -> Html {
                             <h3>{ "Suggestions" }</h3>
                         </div>
                         <div class="suggest-grid">
-                            { for (0..3).map(|_| html! { <div class="skeleton card-skeleton" /> }) }
+                            { for (0..clamp_suggestions(props.settings.num_suggestions))
+                                .map(|_| html! { <div class="skeleton card-skeleton" /> }) }
                         </div>
                     </section>
                 },

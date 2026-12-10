@@ -8,10 +8,12 @@ pub const SUMMARY_CHAR_LIMIT: usize = 1_200;
 
 /// The rolling summary is generated lazily — only once the story outgrows the
 /// prompt budget — and then refreshed every `SUMMARY_REFRESH_EVERY` accepted
-/// paragraphs.
+/// paragraphs. A failed attempt records `summary_at` too, so a provider that
+/// is down does not get a doomed request on every new paragraph.
 pub fn summary_due(summary: &str, summary_at: usize, paragraphs: &[String], limit: usize) -> bool {
     if summary.trim().is_empty() {
-        paragraphs.join("\n\n").chars().count() > limit
+        let crossed = paragraphs.join("\n\n").chars().count() > limit;
+        crossed && (summary_at == 0 || paragraphs.len() >= summary_at + SUMMARY_REFRESH_EVERY)
     } else {
         paragraphs.len() >= summary_at + SUMMARY_REFRESH_EVERY
     }
@@ -100,6 +102,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_first_summary_waits_before_retrying() {
+        let limit = 100;
+        // never attempted: due as soon as the budget is crossed
+        assert!(summary_due("", 0, &paragraphs(10), limit));
+        // attempted at 10 paragraphs and failed: nothing until 14
+        assert!(!summary_due("", 10, &paragraphs(10), limit));
+        assert!(!summary_due("", 10, &paragraphs(13), limit));
+        assert!(summary_due("", 10, &paragraphs(14), limit));
+        // the budget must still be crossed for the first summary
+        assert!(!summary_due("", 10, &paragraphs(2), limit));
+    }
+
+    #[test]
     fn clamp_keeps_short_text_and_caps_long_text() {
         assert_eq!(
             clamp_summary("  Mara found the key.  "),
@@ -131,5 +146,17 @@ mod tests {
     fn summary_request_omits_empty_previous_summary() {
         let (_, user) = build_summary_request(&StoryInfo::default(), &paragraphs(3), "  ");
         assert!(!user.contains("Previous summary"));
+    }
+
+    #[test]
+    fn summary_due_with_summary_at_zero_refreshes_every_four() {
+        // When a summary text exists but no attempt was recorded (summary_at = 0),
+        // it should refresh after every 4 paragraphs.
+        let paras = paragraphs(3);
+        assert!(!summary_due("Old summary.", 0, &paras, 16_000));
+        let paras = paragraphs(4);
+        assert!(summary_due("Old summary.", 0, &paras, 16_000));
+        let paras = paragraphs(5);
+        assert!(summary_due("Old summary.", 0, &paras, 16_000));
     }
 }

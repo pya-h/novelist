@@ -50,6 +50,14 @@ impl Story {
     }
 }
 
+/// The largest suggestion count the settings UI offers; the offline engine is
+/// guaranteed to fill it, so the writer can always ask for the maximum.
+pub const MAX_SUGGESTIONS: usize = 8;
+
+pub fn clamp_suggestions(count: usize) -> usize {
+    count.clamp(1, MAX_SUGGESTIONS)
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Settings {
     pub preset: String,
@@ -57,6 +65,15 @@ pub struct Settings {
     pub api_key: String,
     pub model: String,
     pub num_suggestions: usize,
+}
+
+impl Settings {
+    /// A stored payload may predate a bound or be hand-edited; only the range
+    /// the UI offers is meaningful everywhere else.
+    pub fn sanitized(mut self) -> Self {
+        self.num_suggestions = clamp_suggestions(self.num_suggestions);
+        self
+    }
 }
 
 impl Default for Settings {
@@ -169,6 +186,21 @@ mod tests {
         let story: Story = serde_json::from_str(legacy).expect("legacy payload");
         assert_eq!(story.summary_at, 0);
         assert_eq!(story.paragraphs, vec!["text".to_string()]);
+    }
+
+    #[test]
+    fn suggestion_count_is_clamped_to_the_ui_range() {
+        assert_eq!(clamp_suggestions(0), 1);
+        assert_eq!(clamp_suggestions(1), 1);
+        assert_eq!(clamp_suggestions(3), 3);
+        assert_eq!(clamp_suggestions(MAX_SUGGESTIONS), MAX_SUGGESTIONS);
+        assert_eq!(clamp_suggestions(999), MAX_SUGGESTIONS);
+        assert_eq!(Settings::default().sanitized().num_suggestions, 3);
+        let huge = Settings {
+            num_suggestions: 999,
+            ..Settings::default()
+        };
+        assert_eq!(huge.sanitized().num_suggestions, MAX_SUGGESTIONS);
     }
 
     #[test]

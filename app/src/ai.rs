@@ -49,6 +49,7 @@ pub fn preset_by_id(id: &str) -> &'static Preset {
 #[derive(Clone, PartialEq, Debug)]
 pub enum AiError {
     NoKey,
+    NoEndpoint,
     Timeout,
     Network,
     Status { code: u16, detail: String },
@@ -59,6 +60,7 @@ impl AiError {
     pub fn message(&self) -> String {
         match self {
             Self::NoKey => "No API key configured — add one in Settings.".to_string(),
+            Self::NoEndpoint => "No endpoint configured — set a base URL in Settings.".to_string(),
             Self::Timeout => "The AI request timed out.".to_string(),
             Self::Network => "Could not reach the AI provider (network error).".to_string(),
             Self::Status { code: 401, .. } => {
@@ -79,6 +81,23 @@ fn endpoint(base_url: &str, path: &str) -> String {
         base_url.trim_end_matches('/'),
         path.trim_start_matches('/')
     )
+}
+
+// both guards run before any web API, so they are testable on the host
+fn require_key(settings: &Settings) -> Result<(), AiError> {
+    if settings.api_key.trim().is_empty() {
+        Err(AiError::NoKey)
+    } else {
+        Ok(())
+    }
+}
+
+fn require_endpoint(settings: &Settings) -> Result<(), AiError> {
+    if settings.base_url.trim().is_empty() {
+        Err(AiError::NoEndpoint)
+    } else {
+        Ok(())
+    }
 }
 
 fn chat_body(model: &str, system: &str, user: &str) -> Value {
@@ -197,10 +216,9 @@ async fn send(
 }
 
 pub async fn chat(settings: &Settings, system: &str, user: &str) -> Result<String, AiError> {
+    require_key(settings)?;
+    require_endpoint(settings)?;
     let key = settings.api_key.trim();
-    if key.is_empty() {
-        return Err(AiError::NoKey);
-    }
     let body = chat_body(&settings.model, system, user).to_string();
     let request = Request::post(&endpoint(&settings.base_url, "chat/completions"))
         .header("Content-Type", "application/json")
@@ -218,6 +236,7 @@ pub async fn chat(settings: &Settings, system: &str, user: &str) -> Result<Strin
 }
 
 pub async fn fetch_models(settings: &Settings) -> Result<Vec<String>, AiError> {
+    require_endpoint(settings)?;
     let mut request = Request::get(&endpoint(&settings.base_url, "models"));
     let key = settings.api_key.trim();
     if !key.is_empty() {
@@ -246,6 +265,28 @@ mod tests {
             api_key: "test-key".to_string(),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn request_guards_fail_before_any_network() {
+        let no_key = Settings {
+            api_key: String::new(),
+            ..Settings::default()
+        };
+        assert_eq!(require_key(&no_key), Err(AiError::NoKey));
+
+        let no_endpoint = Settings {
+            api_key: "test-key".to_string(),
+            base_url: "   ".to_string(),
+            ..Settings::default()
+        };
+        assert_eq!(require_endpoint(&no_endpoint), Err(AiError::NoEndpoint));
+        assert_eq!(require_key(&no_endpoint), Ok(()));
+
+        let ok = settings();
+        assert_eq!(require_key(&ok), Ok(()));
+        assert_eq!(require_endpoint(&ok), Ok(()));
+        assert!(AiError::NoEndpoint.message().contains("base URL"));
     }
 
     #[test]

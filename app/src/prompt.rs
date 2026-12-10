@@ -5,6 +5,12 @@ use crate::domain::StoryInfo;
 pub const CONTEXT_CHAR_LIMIT: usize = 16_000;
 const OPENING_PARAGRAPHS: usize = 2;
 const CLOSING_PARAGRAPHS: usize = 3;
+const OPENING_TAG: &str = "[Opening]\n";
+const SUMMARY_TAG: &str = "[Story summary so far]\n";
+const RECENT_TAG: &str = "[Most recent]\n";
+/// The "continue from here" echo is bounded so one pasted chapter cannot
+/// double the prompt after the story text was already compressed.
+pub const LAST_PARAGRAPH_ECHO_LIMIT: usize = 4_000;
 
 pub fn build_system_prompt() -> &'static str {
     "You are an experienced novelist's editor. You continue a story the author is \
@@ -14,38 +20,70 @@ pub fn build_system_prompt() -> &'static str {
 }
 
 /// Compresses the story text to fit `limit`: the full text while it fits, and
-/// otherwise the opening paragraphs, the rolling summary and the most recent
-/// paragraphs — the parts a continuation must stay consistent with.
+/// otherwise the most recent paragraphs, the rolling summary and the opening
+/// paragraphs — each section is only added while room remains, so the result
+/// never exceeds `limit`. The newest text wins the budget, because that is
+/// what the continuation has to follow.
 pub fn story_text(summary: &str, paragraphs: &[String], limit: usize) -> String {
     let full = paragraphs.join("\n\n");
     if full.chars().count() <= limit {
         return full;
     }
-    if paragraphs.len() <= OPENING_PARAGRAPHS + CLOSING_PARAGRAPHS {
-        // Few but huge paragraphs: keeping them beats losing continuity.
-        return full;
+
+    let mut recent: Vec<&str> = Vec::new();
+    // each paragraph is charged with the "\n\n" that follows it, so the
+    // accounting can only over-estimate — never let a section slip past `limit`
+    let mut used = RECENT_TAG.chars().count();
+    for paragraph in paragraphs.iter().rev().take(CLOSING_PARAGRAPHS) {
+        let cost = paragraph.chars().count() + 2;
+        if used + cost > limit {
+            break;
+        }
+        used += cost;
+        recent.push(paragraph);
+    }
+    if recent.is_empty() {
+        // a single paragraph bigger than the whole budget keeps only its tail:
+        // the newest words are the ones a continuation follows
+        let last = paragraphs.last().map(String::as_str).unwrap_or("");
+        let skipped = last.chars().count().saturating_sub(limit);
+        return last.chars().skip(skipped).collect();
+    }
+    recent.reverse();
+
+    let summary = summary.trim();
+    let mut with_summary = false;
+    if !summary.is_empty() {
+        // the leading 2 is the blank line joining this section to the previous
+        let cost = 2 + SUMMARY_TAG.chars().count() + summary.chars().count() + 2;
+        if used + cost <= limit {
+            used += cost;
+            with_summary = true;
+        }
     }
 
-    let mut parts = Vec::new();
-    let opening: Vec<&str> = paragraphs
-        .iter()
-        .take(OPENING_PARAGRAPHS)
-        .map(String::as_str)
-        .collect();
-    parts.push(format!("[Opening]\n{}", opening.join("\n\n")));
-
-    if !summary.trim().is_empty() {
-        parts.push(format!("[Story summary so far]\n{}", summary.trim()));
+    // the opening must not overlap the paragraphs already kept as "recent"
+    let recent_start = paragraphs.len() - recent.len();
+    let mut opening: Vec<&str> = Vec::new();
+    let mut opening_used = used + 2 + OPENING_TAG.chars().count();
+    for paragraph in paragraphs.iter().take(OPENING_PARAGRAPHS.min(recent_start)) {
+        let cost = paragraph.chars().count() + 2;
+        if opening_used + cost > limit {
+            break;
+        }
+        opening_used += cost;
+        opening.push(paragraph);
     }
 
-    let closing_start = paragraphs.len() - CLOSING_PARAGRAPHS;
-    let closing: Vec<&str> = paragraphs[closing_start..]
-        .iter()
-        .map(String::as_str)
-        .collect();
-    parts.push(format!("[Most recent]\n{}", closing.join("\n\n")));
-
-    parts.join("\n\n")
+    let mut sections = Vec::with_capacity(3);
+    if !opening.is_empty() {
+        sections.push(format!("{OPENING_TAG}{}", opening.join("\n\n")));
+    }
+    if with_summary {
+        sections.push(format!("{SUMMARY_TAG}{summary}"));
+    }
+    sections.push(format!("{RECENT_TAG}{}", recent.join("\n\n")));
+    sections.join("\n\n")
 }
 
 pub fn build_user_prompt(
@@ -71,9 +109,17 @@ pub fn build_user_prompt(
     prompt.push('\n');
 
     if let Some(last) = paragraphs.last() {
+        let last = last.trim();
+        let total = last.chars().count();
+        let skipped = total.saturating_sub(LAST_PARAGRAPH_ECHO_LIMIT);
+        let tail: String = last.chars().skip(skipped).collect();
+        let echoed = if skipped > 0 {
+            format!("…{tail}")
+        } else {
+            tail
+        };
         prompt.push_str(&format!(
-            "\nLast paragraph (continue from here):\n{}\n",
-            last.trim()
+            "\nLast paragraph (continue from here):\n{echoed}\n"
         ));
     }
 
@@ -219,6 +265,20 @@ mod tests {
     }
 
     #[test]
+    fn prompt_stays_bounded_even_with_a_pasted_chapter() {
+        let paragraphs = vec![
+            "Opening line.".to_string(),
+            format!("{} END-MARKER", "y".repeat(20_000)),
+        ];
+        let prompt = build_user_prompt(&info(), "", &paragraphs, 3);
+        // the anchor still points at the end of the story…
+        assert!(prompt.contains("END-MARKER"));
+        // …but neither the story text nor the echo repeats the whole chapter
+        assert!(!prompt.contains(&paragraphs[1]));
+        assert!(prompt.chars().count() < CONTEXT_CHAR_LIMIT + LAST_PARAGRAPH_ECHO_LIMIT + 2_000);
+    }
+
+    #[test]
     fn prompt_carries_the_summary_once_the_story_is_truncated() {
         let long: Vec<String> = (0..10)
             .map(|i| format!("Paragraph {i} {}", "x".repeat(3_000)))
@@ -254,10 +314,11 @@ mod tests {
 
     #[test]
     fn story_text_includes_the_summary_section_when_present() {
-        let cut = story_text("Mara found the key.", &paragraphs(10), 100);
+        // a budget that leaves room for the summary *and* the recent text
+        let cut = story_text("Mara found the key.", &paragraphs(10), 200);
         assert!(cut.contains("[Story summary so far]\nMara found the key."));
         assert_eq!(
-            story_text("   ", &paragraphs(10), 100)
+            story_text("   ", &paragraphs(10), 200)
                 .matches("[Story summary")
                 .count(),
             0
@@ -265,9 +326,46 @@ mod tests {
     }
 
     #[test]
-    fn story_text_keeps_few_huge_paragraphs_whole() {
+    fn story_text_never_exceeds_the_limit() {
+        let short = paragraphs(10);
+        for limit in [30, 50, 100, 200, 257, 258, 400] {
+            for summary in ["", "Mara found the key."] {
+                let text = story_text(summary, &short, limit);
+                assert!(
+                    text.chars().count() <= limit,
+                    "limit {limit} got {} chars",
+                    text.chars().count()
+                );
+            }
+        }
+        // a chapter pasted as one paragraph still fits the budget, tail kept
+        let huge = vec!["z".repeat(40_000)];
+        let text = story_text("", &huge, 16_000);
+        assert_eq!(text.chars().count(), 16_000);
+        assert!(text.starts_with('z') && text.ends_with('z'));
+        assert_eq!(story_text("", &huge, 0), "");
+    }
+
+    #[test]
+    fn story_text_keeps_the_newest_paragraph_when_everything_is_over_budget() {
+        let paras: Vec<String> = (0..6)
+            .map(|i| format!("Para{} {}", i, "x".repeat(5_000)))
+            .collect();
+        let text = story_text("Summary.", &paras, 16_000);
+        assert!(text.chars().count() <= 16_000);
+        assert!(text.contains("Para5"));
+        assert!(!text.contains("Para0"));
+        assert!(text.contains("[Story summary so far]"));
+    }
+
+    #[test]
+    fn story_text_keeps_few_huge_paragraphs_within_the_budget() {
         let paras = vec!["x".repeat(500), "y".repeat(500), "z".repeat(500)];
-        assert_eq!(story_text("", &paras, 10), paras.join("\n\n"));
+        let text = story_text("", &paras, 1_000);
+        assert!(text.chars().count() <= 1_000);
+        // the opening cannot be added, the newest paragraph still can
+        assert!(text.contains("zzzz"));
+        assert!(!text.contains("xxxx"));
     }
 
     #[test]

@@ -44,6 +44,9 @@ pub fn settings_view(props: &SettingsProps) -> Html {
         let preset = preset.clone();
         let base_url = base_url.clone();
         let model = model.clone();
+        let models = models.clone();
+        let models_error = models_error.clone();
+        let test_state = test_state.clone();
         Callback::from(move |e: web_sys::Event| {
             let select: HtmlSelectElement = e.target_unchecked_into();
             let value = select.value();
@@ -51,6 +54,10 @@ pub fn settings_view(props: &SettingsProps) -> Html {
             preset.set(value);
             base_url.set(chosen.base_url.to_string());
             model.set(chosen.default_model.to_string());
+            // the fetched list and the last test belonged to the previous provider
+            models.set(Vec::new());
+            models_error.set(None);
+            test_state.set(TestState::Idle);
         })
     };
 
@@ -60,12 +67,17 @@ pub fn settings_view(props: &SettingsProps) -> Html {
         let api_key = api_key.clone();
         let model = model.clone();
         let num_suggestions = num_suggestions.clone();
-        move || Settings {
-            preset: (*preset).clone(),
-            base_url: (*base_url).trim().to_string(),
-            api_key: (*api_key).trim().to_string(),
-            model: (*model).trim().to_string(),
-            num_suggestions: (*num_suggestions).parse().unwrap_or(3).clamp(1, 8),
+        move || {
+            Settings {
+                preset: (*preset).clone(),
+                base_url: (*base_url).trim().to_string(),
+                api_key: (*api_key).trim().to_string(),
+                model: (*model).trim().to_string(),
+                num_suggestions: (*num_suggestions)
+                    .parse()
+                    .unwrap_or_else(|_| Settings::default().num_suggestions),
+            }
+            .sanitized()
         }
     };
 
@@ -107,10 +119,14 @@ pub fn settings_view(props: &SettingsProps) -> Html {
         })
     };
 
-    let on_save = {
+    // saving from the submit handler covers both the button and the Enter key
+    let on_submit = {
         let snapshot = snapshot.clone();
         let on_save = props.on_save.clone();
-        Callback::from(move |_| on_save.emit(snapshot()))
+        Callback::from(move |e: SubmitEvent| {
+            e.prevent_default();
+            on_save.emit(snapshot());
+        })
     };
 
     html! {
@@ -123,7 +139,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                 <span class="spacer" />
             </header>
 
-            <form class="setup-form" onsubmit={Callback::from(|e: SubmitEvent| e.prevent_default())}>
+            <form class="setup-form" onsubmit={on_submit}>
                 <div class="field">
                     <label for="settings-preset">{ "AI provider" }</label>
                     <select id="settings-preset" value={(*preset).clone()} onchange={on_preset}>
@@ -225,9 +241,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                     <button type="button" class="btn ghost" onclick={props.on_cancel.clone()}>
                         { "Cancel" }
                     </button>
-                    <button type="submit" class="btn primary" onclick={on_save}>
-                        { "Save" }
-                    </button>
+                    <button type="submit" class="btn primary">{ "Save" }</button>
                 </div>
             </form>
         </div>

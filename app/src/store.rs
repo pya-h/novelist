@@ -19,7 +19,14 @@ pub fn encode_settings(settings: &Settings) -> String {
 
 pub fn decode_settings(raw: Option<&str>) -> Settings {
     raw.and_then(|s| serde_json::from_str(s).ok())
+        .map(Settings::sanitized)
         .unwrap_or_default()
+}
+
+const DRAFT_PREFIX: &str = "novelist:draft:";
+
+pub fn draft_key(story_id: &str) -> String {
+    format!("{DRAFT_PREFIX}{story_id}")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -29,14 +36,17 @@ fn storage() -> Option<web_sys::Storage> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn load_stories() -> Vec<Story> {
-    storage()
+    let loaded = storage()
         .and_then(|s| s.get_item(STORIES_KEY).ok().flatten())
         .map(|raw| decode_stories(&raw))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    web_sys::console::log_1(&format!("[dbg] load_stories len={}", loaded.len()).into());
+    loaded
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn save_stories(stories: &[Story]) {
+    web_sys::console::log_1(&format!("[dbg] save_stories len={}", stories.len()).into());
     if let Some(storage) = storage() {
         let _ = storage.set_item(STORIES_KEY, &encode_stories(stories));
     }
@@ -73,6 +83,35 @@ pub fn load_settings() -> Settings {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_settings(_settings: &Settings) {}
+
+/// The paragraph in progress lives next to its story, so a reload mid-sentence
+/// does not lose it. An empty draft removes the entry instead of storing it.
+#[cfg(target_arch = "wasm32")]
+pub fn save_draft(story_id: &str, text: &str) {
+    if let Some(storage) = storage() {
+        let key = draft_key(story_id);
+        if text.trim().is_empty() {
+            let _ = storage.remove_item(&key);
+        } else {
+            let _ = storage.set_item(&key, text);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_draft(_story_id: &str, _text: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_draft(story_id: &str) -> String {
+    storage()
+        .and_then(|s| s.get_item(&draft_key(story_id)).ok().flatten())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_draft(_story_id: &str) -> String {
+    String::new()
+}
 
 #[cfg(test)]
 mod tests {
@@ -128,6 +167,32 @@ mod tests {
         assert!(STORIES_KEY.starts_with("novelist:"));
         assert!(SETTINGS_KEY.starts_with("novelist:"));
         assert_ne!(STORIES_KEY, SETTINGS_KEY);
+    }
+
+    #[test]
+    fn stored_settings_are_sanitized_on_load() {
+        let raw = r#"{"preset":"groq","base_url":"https://x","api_key":"k","model":"m","num_suggestions":999}"#;
+        assert_eq!(
+            decode_settings(Some(raw)).num_suggestions,
+            crate::domain::MAX_SUGGESTIONS
+        );
+        let zero = raw.replace("999", "0");
+        assert_eq!(decode_settings(Some(&zero)).num_suggestions, 1);
+    }
+
+    #[test]
+    fn draft_keys_are_namespaced_per_story() {
+        let key = draft_key("story-1-1");
+        assert!(key.starts_with("novelist:draft:"));
+        assert!(key.ends_with("story-1-1"));
+        assert_ne!(draft_key("a"), draft_key("b"));
+        assert_ne!(draft_key("a"), STORIES_KEY);
+    }
+
+    #[test]
+    fn host_draft_access_is_a_no_op() {
+        assert_eq!(load_draft("story-1-1"), "");
+        save_draft("story-1-1", "half a paragraph");
     }
 
     #[test]
