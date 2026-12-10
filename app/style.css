@@ -1,0 +1,132 @@
+body {
+    font-family: 'Inter', 'Segoe UI', Arial, sans-serif;
+    background: linear-gradient(120deg, #f8fafc 0%, #e0e7ef 100%);
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+}
+
+.container {
+    max-width: 700px;
+    margin: 2.5em auto;
+    background: #fff;
+    border-radius: 18px;
+    box-shadow: 0 6px 32px 0 rgba(60, 72, 88, 0.13), 0 1.5px 4px 0 rgba(60, 72, 88, 0.07);
+    padding: 2.5em 2em 2em 2em;
+    display: flex;
+    flex-direction: column;
+    gap: 2em;
+}
+
+h1 {
+    color: #2d3748;
+    font-size: 2.5em;
+    font-weight: 800;
+    letter-spacing: -1px;
+    margin-bottom: 0.5em;
+}
+h2, h3 {
+    color: #3b4252;
+    font-weight: 700;
+    margin-top: 1.5em;
+    margin-bottom: 0.5em;
+}
+
+form, .story-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.2em;
+    background: #f7fafc;
+    border-radius: 12px;
+    padding: 1.5em 1em;
+    box-shadow: 0 1px 4px 0 rgba(60, 72, 88, 0.07);
+}
+label {
+    font-weight: 600;
+    color: #4a5568;
+    margin-bottom: 0.3em;
+}
+input, textarea {
+    border: 1.5px solid #cbd5e1;
+    border-radius: 6px;
+    padding: 0.7em 1em;
+    font-size: 1.1em;
+    background: #f9fafb;
+    transition: border 0.2s;
+}
+input:focus, textarea:focus {
+    border: 1.5px solid #7f9cf5;
+    outline: none;
+    background: #fff;
+}
+textarea {
+    width: 100%;
+    min-height: 90px;
+    resize: vertical;
+    font-family: inherit;
+    margin-bottom: 0.5em;
+}
+
+button {
+    background: linear-gradient(90deg, #6366f1 0%, #60a5fa 100%);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 0.7em 1.5em;
+    cursor: pointer;
+    font-size: 1.1em;
+    font-weight: 600;
+    box-shadow: 0 2px 8px 0 rgba(99, 102, 241, 0.08);
+    transition: background 0.2s, box-shadow 0.2s;
+}
+button:hover {
+    background: linear-gradient(90deg, #4f46e5 0%, #2563eb 100%);
+    box-shadow: 0 4px 16px 0 rgba(99, 102, 241, 0.13);
+}
+
+.story-card {
+    background: #f1f5f9;
+    border-radius: 10px;
+    padding: 1.2em 1em;
+    margin-bottom: 1.2em;
+    box-shadow: 0 1px 4px 0 rgba(60, 72, 88, 0.07);
+}
+
+ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+ul li {
+    margin-bottom: 0.7em;
+}
+ul li button {
+    width: 100%;
+    text-align: left;
+    background: #e0e7ef;
+    color: #2d3748;
+    font-size: 1em;
+    font-weight: 500;
+    border-radius: 6px;
+    padding: 0.7em 1em;
+    box-shadow: none;
+    margin: 0;
+    transition: background 0.2s;
+}
+ul li button:hover {
+    background: #c7d2fe;
+    color: #3730a3;
+}
+
+@media (max-width: 600px) {
+    .container {
+        padding: 1em 0.3em;
+        max-width: 98vw;
+    }
+    h1 {
+        font-size: 2em;
+    }
+    h2, h3 {
+        font-size: 1.1em;
+    }
+}
