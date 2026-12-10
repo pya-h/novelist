@@ -16,6 +16,9 @@ pub struct Story {
     pub info: StoryInfo,
     pub paragraphs: Vec<String>,
     pub summary: String,
+    /// Paragraph count at the last summary refresh; `0` before any refresh.
+    #[serde(default)]
+    pub summary_at: usize,
     pub created_at: f64,
     pub updated_at: f64,
 }
@@ -29,6 +32,7 @@ impl Story {
             info,
             paragraphs: Vec::new(),
             summary: String::new(),
+            summary_at: 0,
             created_at: now_ms,
             updated_at: now_ms,
         }
@@ -149,6 +153,22 @@ mod tests {
         story.touch(before + 5_000.0);
         assert_eq!(story.created_at, before);
         assert_eq!(story.updated_at, before + 5_000.0);
+    }
+
+    #[test]
+    fn stories_without_the_summary_field_still_deserialize() {
+        // Payload shape from before the rolling summary existed.
+        let legacy = r#"{
+            "id": "story-1-1",
+            "info": {"title":"","genre":"","premise":"","characters":[],"tone":""},
+            "paragraphs": ["text"],
+            "summary": "",
+            "created_at": 1.0,
+            "updated_at": 2.0
+        }"#;
+        let story: Story = serde_json::from_str(legacy).expect("legacy payload");
+        assert_eq!(story.summary_at, 0);
+        assert_eq!(story.paragraphs, vec!["text".to_string()]);
     }
 
     #[test]

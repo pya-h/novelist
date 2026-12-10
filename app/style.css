@@ -472,6 +472,15 @@ textarea {
     margin: 0.2rem 0 0;
 }
 
+.summary-notice {
+    background: #fff7ed;
+    border: 1px solid #fed7aa;
+    color: #9a3412;
+    border-radius: 8px;
+    padding: 0.45rem 0.8rem;
+    margin-bottom: 1rem;
+}
+
 .label-like {
     font-weight: 600;
     font-size: 0.9rem;

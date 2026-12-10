@@ -70,6 +70,13 @@ pub fn build_user_prompt(
     prompt.push_str(&story_text(summary, paragraphs, CONTEXT_CHAR_LIMIT));
     prompt.push('\n');
 
+    if let Some(last) = paragraphs.last() {
+        prompt.push_str(&format!(
+            "\nLast paragraph (continue from here):\n{}\n",
+            last.trim()
+        ));
+    }
+
     prompt.push_str(&format!(
         "\nWrite the next paragraph (100-200 words) continuing directly after the \
          last paragraph. Return exactly {num} diverse continuations as JSON only, \
@@ -192,6 +199,34 @@ mod tests {
         let system = build_system_prompt();
         assert!(system.contains("novelist"));
         assert!(!system.contains("suggestions"));
+    }
+
+    #[test]
+    fn prompt_echoes_the_last_paragraph_to_anchor_the_continuation() {
+        let paras = paragraphs(3);
+        let prompt = build_user_prompt(&info(), "", &paras, 3);
+        assert!(prompt.contains("Last paragraph (continue from here):"));
+        assert!(prompt.contains("Paragraph number 2 text."));
+        assert!(build_user_prompt(&info(), "", &[], 3).contains("Story so far"));
+    }
+
+    #[test]
+    fn prompt_demands_diversity_and_anti_repetition() {
+        let prompt = build_user_prompt(&info(), "", &paragraphs(2), 3);
+        assert!(prompt.contains("diverse continuations"));
+        assert!(prompt.contains("avoid wording already used in the story"));
+        assert!(prompt.contains("differ from the others in event or angle"));
+    }
+
+    #[test]
+    fn prompt_carries_the_summary_once_the_story_is_truncated() {
+        let long: Vec<String> = (0..10)
+            .map(|i| format!("Paragraph {i} {}", "x".repeat(3_000)))
+            .collect();
+        let prompt = build_user_prompt(&info(), "Mara found the key.", &long, 3);
+        assert!(prompt.contains("[Story summary so far]\nMara found the key."));
+        assert!(prompt.contains("[Opening]"));
+        assert!(!prompt.contains(&long[4]));
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod domain;
 mod prompt;
 mod store;
 mod suggestion_engine;
+mod summary;
 mod views;
 
 use domain::{Settings, Story, StoryInfo, now_ms};

@@ -1,0 +1,135 @@
+use crate::domain::StoryInfo;
+use crate::prompt::{CONTEXT_CHAR_LIMIT, story_text};
+
+/// After the first (lazy) summary, refresh it on every 4th accepted paragraph.
+pub const SUMMARY_REFRESH_EVERY: usize = 4;
+/// Hard cap so a rambling model reply cannot bloat future prompts.
+pub const SUMMARY_CHAR_LIMIT: usize = 1_200;
+
+/// The rolling summary is generated lazily — only once the story outgrows the
+/// prompt budget — and then refreshed every `SUMMARY_REFRESH_EVERY` accepted
+/// paragraphs.
+pub fn summary_due(summary: &str, summary_at: usize, paragraphs: &[String], limit: usize) -> bool {
+    if summary.trim().is_empty() {
+        paragraphs.join("\n\n").chars().count() > limit
+    } else {
+        paragraphs.len() >= summary_at + SUMMARY_REFRESH_EVERY
+    }
+}
+
+pub fn clamp_summary(text: &str) -> String {
+    let trimmed = text.trim();
+    let mut out: String = trimmed.chars().take(SUMMARY_CHAR_LIMIT).collect();
+    if out.chars().count() < trimmed.chars().count() {
+        out.push('…');
+    }
+    out
+}
+
+/// Builds the summarization request. The input itself goes through the same
+/// truncation as a suggestion prompt, so summarizing a very long story never
+/// exceeds the context budget either.
+pub fn build_summary_request(
+    info: &StoryInfo,
+    paragraphs: &[String],
+    current: &str,
+) -> (String, String) {
+    let system = "You are a story editor maintaining a continuity summary for a \
+                  novel in progress. Reply with the summary text only — no \
+                  preamble, no headings, no formatting.";
+
+    let mut user = String::from("Story bible:\n");
+    let characters = info.characters.join(", ");
+    for (label, value) in [
+        ("Title", info.title.as_str()),
+        ("Genre", info.genre.as_str()),
+        ("Premise", info.premise.as_str()),
+        ("Characters", characters.as_str()),
+        ("Tone", info.tone.as_str()),
+    ] {
+        if !value.trim().is_empty() {
+            user.push_str(&format!("- {label}: {}\n", value.trim()));
+        }
+    }
+
+    user.push_str("\nStory so far (possibly condensed):\n");
+    user.push_str(&story_text(current, paragraphs, CONTEXT_CHAR_LIMIT));
+
+    if !current.trim().is_empty() {
+        user.push_str("\n\nPrevious summary (update it, do not restart from scratch):\n");
+        user.push_str(current.trim());
+    }
+
+    user.push_str(
+        "\n\nWrite an updated continuity summary in at most 120 words: keep \
+         character names, established facts, current plot state and unresolved \
+         threads.",
+    );
+    (system.to_string(), user)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paragraphs(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|i| format!("Paragraph number {i}."))
+            .collect()
+    }
+
+    #[test]
+    fn first_summary_is_lazy_until_the_text_outgrows_the_budget() {
+        let small = paragraphs(3);
+        assert!(!summary_due("", 0, &small, 16_000));
+        // Crossing the limit triggers the first summary.
+        assert!(summary_due("", 0, &small, 10));
+        // …and nothing happens until it actually crosses.
+        let tiny = vec!["x".repeat(50)];
+        assert!(!summary_due("", 0, &tiny, 100));
+    }
+
+    #[test]
+    fn refresh_happens_every_fourth_accepted_paragraph() {
+        let paras = paragraphs(10);
+        assert!(!summary_due("Old summary.", 10, &paras, 16_000));
+        let paras = paragraphs(13);
+        assert!(!summary_due("Old summary.", 10, &paras, 16_000));
+        let paras = paragraphs(14);
+        assert!(summary_due("Old summary.", 10, &paras, 16_000));
+    }
+
+    #[test]
+    fn clamp_keeps_short_text_and_caps_long_text() {
+        assert_eq!(
+            clamp_summary("  Mara found the key.  "),
+            "Mara found the key."
+        );
+        let long = "word ".repeat(1_000);
+        let clamped = clamp_summary(&long);
+        assert!(clamped.chars().count() <= SUMMARY_CHAR_LIMIT + 1);
+        assert!(clamped.ends_with('…'));
+    }
+
+    #[test]
+    fn summary_request_carries_bible_story_and_previous_summary() {
+        let info = StoryInfo {
+            title: "The Locked Room".to_string(),
+            genre: "Mystery".to_string(),
+            ..StoryInfo::default()
+        };
+        let (system, user) = build_summary_request(&info, &paragraphs(5), "Mara had the key.");
+        assert!(system.contains("continuity summary"));
+        assert!(user.contains("Title: The Locked Room"));
+        assert!(user.contains("Paragraph number 0."));
+        assert!(user.contains("Previous summary (update it"));
+        assert!(user.contains("Mara had the key."));
+        assert!(user.contains("at most 120 words"));
+    }
+
+    #[test]
+    fn summary_request_omits_empty_previous_summary() {
+        let (_, user) = build_summary_request(&StoryInfo::default(), &paragraphs(3), "  ");
+        assert!(!user.contains("Previous summary"));
+    }
+}

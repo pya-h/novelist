@@ -1,6 +1,6 @@
 use crate::ai;
 use crate::domain::{Settings, Story, format_updated, now_ms};
-use crate::{prompt, suggestion_engine};
+use crate::{prompt, suggestion_engine, summary};
 use gloo_timers::callback::Timeout;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlTextAreaElement;
@@ -30,14 +30,18 @@ pub fn writer(props: &WriterProps) -> Html {
     let suggestions = use_state(|| SuggestState::Loading);
     let regenerate = use_state(|| 0u32);
     let copied_idx = use_state(|| None::<usize>);
+    let summary_notice = use_state(|| None::<String>);
     let seq = use_mut_ref(|| 0u32);
 
     // Refresh suggestions after each accepted paragraph (debounced) and on
-    // settings/regenerate changes; a request id drops stale responses.
+    // settings/regenerate changes; a request id drops stale responses. The
+    // rolling story summary refreshes on its own schedule (see `summary`).
     {
         let suggestions = suggestions.clone();
+        let summary_notice = summary_notice.clone();
         let seq = seq.clone();
-        let info = props.story.info.clone();
+        let on_update = props.on_update.clone();
+        let story_snapshot = props.story.clone();
         let deps = (
             props.story.paragraphs.clone(),
             props.settings.clone(),
@@ -50,14 +54,71 @@ pub fn writer(props: &WriterProps) -> Html {
                 *guard
             };
             suggestions.set(SuggestState::Loading);
+            summary_notice.set(None);
 
             let suggestions = suggestions.clone();
+            let summary_notice = summary_notice.clone();
             let seq = seq.clone();
-            let info = info.clone();
+            let on_update = on_update.clone();
+            let story_snapshot = story_snapshot.clone();
+            let info = story_snapshot.info.clone();
             let paragraphs = paragraphs.clone();
             let settings = settings.clone();
             let handle = Timeout::new(SUGGEST_DEBOUNCE_MS, move || {
                 let num = settings.num_suggestions.max(1);
+
+                // Rolling summary: lazy first, then every 4th paragraph, and
+                // only when an AI provider is actually configured.
+                if !settings.api_key.trim().is_empty()
+                    && summary::summary_due(
+                        &story_snapshot.summary,
+                        story_snapshot.summary_at,
+                        &paragraphs,
+                        prompt::CONTEXT_CHAR_LIMIT,
+                    )
+                {
+                    let summary_seq = seq.clone();
+                    let summary_notice = summary_notice.clone();
+                    let summary_story = story_snapshot.clone();
+                    let summary_update = on_update.clone();
+                    let summary_settings = settings.clone();
+                    let summary_paragraphs = paragraphs.clone();
+                    spawn_local(async move {
+                        let (system, user) = summary::build_summary_request(
+                            &summary_story.info,
+                            &summary_paragraphs,
+                            &summary_story.summary,
+                        );
+                        match ai::chat(&summary_settings, &system, &user).await {
+                            Ok(text) => {
+                                if *summary_seq.borrow() != my {
+                                    return;
+                                }
+                                let mut updated = summary_story.clone();
+                                updated.summary = summary::clamp_summary(&text);
+                                updated.summary_at = summary_paragraphs.len();
+                                summary_update.emit(updated);
+                                summary_notice.set(None);
+                            }
+                            Err(_) => {
+                                if *summary_seq.borrow() != my {
+                                    return;
+                                }
+                                // Keep the previous summary and record the
+                                // attempt, so a flaky provider is retried only
+                                // after the next few paragraphs.
+                                let mut updated = summary_story.clone();
+                                updated.summary_at = summary_paragraphs.len();
+                                summary_update.emit(updated);
+                                summary_notice.set(Some(
+                                    "Story summary refresh failed — keeping the previous summary."
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                    });
+                }
+
                 spawn_local(async move {
                     let offline =
                         || suggestion_engine::generate_suggestions(&info, &paragraphs, num);
@@ -188,6 +249,10 @@ pub fn writer(props: &WriterProps) -> Html {
 
             if !props.story.info.premise.trim().is_empty() {
                 <p class="writer-premise">{ props.story.info.premise.clone() }</p>
+            }
+
+            if let Some(notice) = (*summary_notice).clone() {
+                <p class="hint summary-notice">{ notice }</p>
             }
 
             <section class="reading">
