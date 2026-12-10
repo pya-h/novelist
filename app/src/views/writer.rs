@@ -508,7 +508,12 @@ pub fn writer(props: &WriterProps) -> Html {
 
     let on_accept = {
         let append = append_paragraph.clone();
-        Callback::from(move |text: String| append(text))
+        let editing_index = editing_index.clone();
+        Callback::from(move |text: String| {
+            if (*editing_index).is_none() {
+                append(text);
+            }
+        })
     };
 
     let title = if props.story.info.title.trim().is_empty() {
