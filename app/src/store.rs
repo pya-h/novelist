@@ -1,8 +1,11 @@
-use crate::domain::{Settings, Story};
+use crate::domain::{Appearance, Settings, Story};
+use serde::{Deserialize, Serialize};
 
 pub const STORIES_KEY: &str = "novelist:stories";
 pub const SETTINGS_KEY: &str = "novelist:settings";
 pub const THEME_KEY: &str = "novelist:theme";
+pub const APPEARANCE_KEY: &str = "novelist:appearance";
+pub const MODELS_CACHE_PREFIX: &str = "novelist:models:";
 
 pub fn encode_stories(stories: &[Story]) -> Result<String, serde_json::Error> {
     serde_json::to_string(stories)
@@ -29,6 +32,41 @@ pub fn decode_theme(raw: Option<&str>) -> String {
         Some("light") => "light".to_string(),
         Some("dark") => "dark".to_string(),
         _ => "system".to_string(),
+    }
+}
+
+pub fn encode_appearance(appearance: &Appearance) -> Result<String, serde_json::Error> {
+    serde_json::to_string(appearance)
+}
+
+pub fn decode_appearance(raw: Option<&str>) -> Appearance {
+    raw.and_then(|s| serde_json::from_str(s).ok())
+        .map(Appearance::sanitized)
+        .unwrap_or_default()
+}
+
+/// A provider's model list, cached so re-opening Settings does not require a
+/// network round-trip every time.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct ModelCache {
+    pub fetched_at: f64,
+    pub models: Vec<String>,
+}
+
+pub fn models_cache_key(base_url: &str) -> String {
+    format!("{MODELS_CACHE_PREFIX}{}", base_url.trim())
+}
+
+pub fn encode_models_cache(cache: &ModelCache) -> Result<String, serde_json::Error> {
+    serde_json::to_string(cache)
+}
+
+pub fn decode_models_cache(raw: Option<&str>) -> Option<ModelCache> {
+    let cache: ModelCache = raw.and_then(|s| serde_json::from_str(s).ok())?;
+    if cache.models.is_empty() {
+        None
+    } else {
+        Some(cache)
     }
 }
 
@@ -104,6 +142,60 @@ pub fn load_theme() -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_theme(_theme: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_appearance() -> Appearance {
+    decode_appearance(
+        storage()
+            .and_then(|s| s.get_item(APPEARANCE_KEY).ok().flatten())
+            .as_deref(),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_appearance(appearance: &Appearance) -> Result<(), String> {
+    let payload = encode_appearance(appearance).map_err(|e| e.to_string())?;
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    storage
+        .set_item(APPEARANCE_KEY, &payload)
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_appearance() -> Appearance {
+    Appearance::default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_appearance(_appearance: &Appearance) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_models_cache(base_url: &str) -> Option<ModelCache> {
+    storage()
+        .and_then(|s| s.get_item(&models_cache_key(base_url)).ok().flatten())
+        .and_then(|raw| decode_models_cache(Some(&raw)))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_models_cache(base_url: &str, cache: &ModelCache) -> Result<(), String> {
+    let payload = encode_models_cache(cache).map_err(|e| e.to_string())?;
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    storage
+        .set_item(&models_cache_key(base_url), &payload)
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_models_cache(_base_url: &str) -> Option<ModelCache> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_models_cache(_base_url: &str, _cache: &ModelCache) -> Result<(), String> {
     Ok(())
 }
 
@@ -248,5 +340,55 @@ mod tests {
     fn host_load_returns_empty_library() {
         assert!(load_stories().is_empty());
         assert_eq!(load_settings(), Settings::default());
+    }
+
+    #[test]
+    fn appearance_roundtrips_and_falls_back() {
+        assert_eq!(decode_appearance(None), Appearance::default());
+        assert_eq!(decode_appearance(Some("garbage")), Appearance::default());
+        let custom = Appearance {
+            font_size: "xl".to_string(),
+            font_family: "sans".to_string(),
+            ..Appearance::default()
+        };
+        let encoded = encode_appearance(&custom).expect("serialize");
+        assert_eq!(decode_appearance(Some(&encoded)), custom);
+        // Unknown values are normalized on the way in.
+        let raw = r#"{"font_size":"huge","font_family":"sans","line_height":"airy","reading_width":"wide"}"#;
+        let decoded = decode_appearance(Some(raw));
+        assert_eq!(decoded.font_size, "md");
+        assert_eq!(decoded.line_height, "airy");
+    }
+
+    #[test]
+    fn model_cache_is_keyed_by_endpoint_and_rejects_empty_lists() {
+        let a = models_cache_key("https://api.example.com/v1");
+        let b = models_cache_key("https://api.example.com/v2");
+        assert!(a.starts_with(MODELS_CACHE_PREFIX));
+        assert_ne!(a, b);
+        assert_eq!(a, models_cache_key("  https://api.example.com/v1  "));
+
+        let cache = ModelCache {
+            fetched_at: 5.0,
+            models: vec!["m1".to_string(), "m2".to_string()],
+        };
+        let encoded = encode_models_cache(&cache).expect("serialize");
+        assert_eq!(decode_models_cache(Some(&encoded)), Some(cache));
+        assert_eq!(decode_models_cache(None), None);
+        assert_eq!(decode_models_cache(Some("garbage")), None);
+        let empty = r#"{"fetched_at":1.0,"models":[]}"#;
+        assert_eq!(decode_models_cache(Some(empty)), None);
+    }
+
+    #[test]
+    fn host_appearance_and_model_cache_are_no_ops() {
+        assert_eq!(load_appearance(), Appearance::default());
+        save_appearance(&Appearance::default()).expect("host appearance no-op");
+        assert_eq!(load_models_cache("https://x"), None);
+        let cache = ModelCache {
+            fetched_at: 1.0,
+            models: vec!["m".to_string()],
+        };
+        save_models_cache("https://x", &cache).expect("host cache no-op");
     }
 }

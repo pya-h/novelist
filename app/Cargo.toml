@@ -21,4 +21,12 @@ web-sys = { version = "0.3", features = [
     "Navigator",
     "Clipboard",
     "KeyboardEvent",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "HtmlAnchorElement",
+    "Document",
+    "Element",
 ] }

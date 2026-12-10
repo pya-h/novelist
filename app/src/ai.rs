@@ -3,10 +3,16 @@ use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use js_sys::{Array, Promise};
 use serde_json::{Value, json};
-use wasm_bindgen::JsValue;
+use std::cell::RefCell;
+use std::rc::Rc;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
+use web_sys::ReadableStreamDefaultReader;
 
 pub const REQUEST_TIMEOUT_MS: u32 = 30_000;
+/// A streamed reply may legitimately run long; this bounds the silence
+/// between two chunks instead of the total duration.
+pub const STREAM_IDLE_TIMEOUT_MS: u32 = 45_000;
 
 pub struct Preset {
     pub id: &'static str,
@@ -181,23 +187,7 @@ async fn send(
         }
     });
 
-    let timeout_promise = Promise::new(&mut |resolve, _reject| {
-        Timeout::new(timeout_ms, move || {
-            let _ = resolve.call0(&JsValue::NULL);
-        })
-        .forget();
-    });
-
-    let pair = Array::new();
-    pair.push(&fetch_promise);
-    pair.push(&timeout_promise);
-    let outcome = JsFuture::from(Promise::race(&pair))
-        .await
-        .map_err(|_| AiError::Network)?;
-
-    if outcome.is_null() || outcome.is_undefined() {
-        return Err(AiError::Timeout);
-    }
+    let outcome = race_timeout(fetch_promise, timeout_ms).await?;
     let raw = outcome.as_string().ok_or(AiError::Parse)?;
     let value: Value = serde_json::from_str(&raw).map_err(|_| AiError::Parse)?;
     if value.get("net").and_then(Value::as_bool) == Some(true) {
@@ -233,6 +223,257 @@ pub async fn chat(settings: &Settings, system: &str, user: &str) -> Result<Strin
         });
     }
     parse_chat_content(&text)
+}
+
+/// One incremental piece of a streamed chat reply.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamDelta {
+    pub content: String,
+    pub reasoning: String,
+}
+
+/// Incremental parser for OpenAI-compatible SSE (`data: {...}` lines).
+/// Chunks may split a line anywhere, so incomplete lines wait in a buffer.
+#[derive(Default)]
+pub struct SseParser {
+    buffer: String,
+    saw_sse: bool,
+    done: bool,
+}
+
+impl SseParser {
+    pub fn feed(&mut self, chunk: &str) -> Vec<StreamDelta> {
+        self.buffer.push_str(chunk);
+        let mut out = Vec::new();
+        while let Some(pos) = self.buffer.find('\n') {
+            let line: String = self.buffer.drain(..=pos).collect();
+            if let Some(delta) = self.parse_line(line.trim_end()) {
+                out.push(delta);
+            }
+        }
+        out
+    }
+
+    pub fn finish(&mut self) -> Vec<StreamDelta> {
+        let rest = std::mem::take(&mut self.buffer);
+        match self.parse_line(rest.trim()) {
+            Some(delta) => vec![delta],
+            None => Vec::new(),
+        }
+    }
+
+    fn parse_line(&mut self, line: &str) -> Option<StreamDelta> {
+        let data = line.strip_prefix("data:")?.trim();
+        self.saw_sse = true;
+        if data == "[DONE]" {
+            self.done = true;
+            return None;
+        }
+        let value: Value = serde_json::from_str(data).ok()?;
+        let delta = value.pointer("/choices/0/delta")?;
+        let content = delta
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let reasoning = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if content.is_empty() && reasoning.is_empty() {
+            return None;
+        }
+        Some(StreamDelta { content, reasoning })
+    }
+
+    /// True once at least one `data:` line was seen; a provider that ignored
+    /// `stream: true` sends a normal JSON body instead.
+    pub fn saw_sse(&self) -> bool {
+        self.saw_sse
+    }
+
+    pub fn done(&self) -> bool {
+        self.done
+    }
+}
+
+/// Decodes UTF-8 that arrives split across arbitrary byte chunks: a partially
+/// received multi-byte character waits for the rest instead of becoming `�`.
+#[derive(Default)]
+pub struct Utf8StreamDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8StreamDecoder {
+    pub fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        loop {
+            let (valid, invalid) = match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    out.push_str(text);
+                    self.pending.clear();
+                    break;
+                }
+                Err(err) => (err.valid_up_to(), err.error_len()),
+            };
+            if valid > 0 {
+                if let Ok(text) = std::str::from_utf8(&self.pending[..valid]) {
+                    out.push_str(text);
+                }
+                self.pending.drain(..valid);
+            }
+            match invalid {
+                Some(len) => {
+                    // Malformed bytes can never become valid: drop them.
+                    self.pending.drain(..len.min(self.pending.len()));
+                }
+                None => break, // incomplete tail: wait for the next chunk
+            }
+        }
+        out
+    }
+}
+
+/// Races a JS promise against a timer. The timer is cancelled when the
+/// promise wins, so a long stream does not accumulate pending timers.
+async fn race_timeout(promise: Promise, timeout_ms: u32) -> Result<JsValue, AiError> {
+    let resolve_slot: Rc<RefCell<Option<js_sys::Function>>> = Rc::new(RefCell::new(None));
+    let slot = resolve_slot.clone();
+    let timeout_promise = Promise::new(&mut move |resolve, _reject| {
+        *slot.borrow_mut() = Some(resolve);
+    });
+    let timeout = resolve_slot.borrow_mut().take().map(|resolve| {
+        Timeout::new(timeout_ms, move || {
+            let _ = resolve.call0(&JsValue::NULL);
+        })
+    });
+
+    let pair = Array::new();
+    pair.push(&promise);
+    pair.push(&timeout_promise);
+    let outcome = JsFuture::from(Promise::race(&pair)).await;
+    if let Some(timeout) = timeout {
+        timeout.cancel();
+    }
+    let outcome = outcome.map_err(|_| AiError::Network)?;
+    if outcome.is_null() || outcome.is_undefined() {
+        return Err(AiError::Timeout);
+    }
+    Ok(outcome)
+}
+
+/// Sends a request and keeps the `Response` itself (streaming needs the body
+/// stream, not its text). The timeout races a promise because a hung fetch
+/// cannot be cancelled from Rust.
+async fn send_response(
+    request: Request,
+    timeout_ms: u32,
+) -> Result<gloo_net::http::Response, AiError> {
+    let slot: Rc<RefCell<Option<gloo_net::http::Response>>> = Rc::new(RefCell::new(None));
+    let slot_in = slot.clone();
+    let fetch_promise = future_to_promise(async move {
+        match request.send().await {
+            Ok(response) => {
+                *slot_in.borrow_mut() = Some(response);
+                Ok(JsValue::from_bool(true))
+            }
+            Err(_) => Ok(JsValue::from_bool(false)),
+        }
+    });
+    let outcome = race_timeout(fetch_promise, timeout_ms).await?;
+    if outcome.as_bool() == Some(true) {
+        slot.borrow_mut().take().ok_or(AiError::Network)
+    } else {
+        Err(AiError::Network)
+    }
+}
+
+/// Reads one stream chunk, giving up if the provider goes silent.
+async fn read_chunk(reader: &ReadableStreamDefaultReader) -> Result<Option<Vec<u8>>, AiError> {
+    let outcome = race_timeout(reader.read(), STREAM_IDLE_TIMEOUT_MS).await?;
+    let done = js_sys::Reflect::get(&outcome, &JsValue::from_str("done"))
+        .map(|value| value.is_truthy())
+        .unwrap_or(true);
+    if done {
+        return Ok(None);
+    }
+    let value =
+        js_sys::Reflect::get(&outcome, &JsValue::from_str("value")).map_err(|_| AiError::Parse)?;
+    Ok(Some(js_sys::Uint8Array::new(&value).to_vec()))
+}
+
+/// Chat with token streaming. `on_delta` receives content and reasoning as
+/// they arrive; the final content is returned for callers that only need the
+/// finished text. Providers that ignore `stream: true` are handled by
+/// parsing their buffered JSON reply instead.
+pub async fn chat_stream<F>(
+    settings: &Settings,
+    system: &str,
+    user: &str,
+    on_delta: F,
+) -> Result<String, AiError>
+where
+    F: Fn(StreamDelta),
+{
+    require_key(settings)?;
+    require_endpoint(settings)?;
+    let key = settings.api_key.trim();
+    let mut body = chat_body(&settings.model, system, user);
+    body["stream"] = Value::Bool(true);
+    let request = Request::post(&endpoint(&settings.base_url, "chat/completions"))
+        .header("Content-Type", "application/json")
+        .header("Authorization", &format!("Bearer {key}"))
+        .body(body.to_string())
+        .map_err(|_| AiError::Network)?;
+    let response = send_response(request, REQUEST_TIMEOUT_MS).await?;
+    if !(200..300).contains(&response.status()) {
+        let text = response.text().await.unwrap_or_default();
+        return Err(AiError::Status {
+            code: response.status(),
+            detail: error_detail(&text),
+        });
+    }
+    let Some(stream) = response.body() else {
+        let text = response.text().await.unwrap_or_default();
+        return parse_chat_content(&text);
+    };
+
+    let reader: ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+    let mut parser = SseParser::default();
+    let mut decoder = Utf8StreamDecoder::default();
+    let mut raw = String::new();
+    let mut content = String::new();
+
+    loop {
+        let Some(bytes) = read_chunk(&reader).await? else {
+            break;
+        };
+        let text = decoder.push(&bytes);
+        raw.push_str(&text);
+        for delta in parser.feed(&text) {
+            content.push_str(&delta.content);
+            on_delta(delta);
+        }
+        if parser.done() {
+            break;
+        }
+    }
+    for delta in parser.finish() {
+        content.push_str(&delta.content);
+        on_delta(delta);
+    }
+
+    if !parser.saw_sse() {
+        // The provider ignored `stream: true` and sent a normal completion.
+        return parse_chat_content(&raw);
+    }
+    if content.trim().is_empty() {
+        return Err(AiError::Parse);
+    }
+    Ok(content)
 }
 
 pub async fn fetch_models(settings: &Settings) -> Result<Vec<String>, AiError> {
@@ -354,6 +595,75 @@ mod tests {
         assert_eq!(models[0], "free/model-b:free");
         assert!(parse_models_list("garbage").is_empty());
         assert!(parse_models_list(r#"{"data":"nope"}"#).is_empty());
+    }
+
+    #[test]
+    fn sse_parser_reads_content_and_reasoning_across_split_chunks() {
+        let mut parser = SseParser::default();
+        assert!(
+            parser
+                .feed("data: {\"choices\":[{\"delta\":{\"cont")
+                .is_empty()
+        );
+        let deltas = parser.feed(
+            "ent\":\"Hello\"}}]}\ndata: {\"choices\":[{\"delta\":{\"reasoning\":\"thinking\"}}]}\n",
+        );
+        assert_eq!(deltas.len(), 2);
+        assert_eq!(deltas[0].content, "Hello");
+        assert_eq!(deltas[1].reasoning, "thinking");
+        assert!(parser.saw_sse());
+        assert!(!parser.done());
+
+        let mut parser = SseParser::default();
+        let deltas =
+            parser.feed("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"why\"}}]}\n");
+        assert_eq!(deltas[0].reasoning, "why");
+
+        let mut parser = SseParser::default();
+        parser.feed("data: [DONE]\n");
+        assert!(parser.saw_sse());
+        assert!(parser.done());
+    }
+
+    #[test]
+    fn sse_parser_ignores_events_without_content_and_keeps_a_partial_tail() {
+        let mut parser = SseParser::default();
+        assert!(
+            parser
+                .feed(": keep-alive\ndata: {\"choices\":[{\"delta\":{}}]}\n")
+                .is_empty()
+        );
+        assert!(
+            parser
+                .feed("data: {\"choices\":[{\"delta\":{\"content\":\"tail\"}}]}")
+                .is_empty()
+        );
+        let tail = parser.finish();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].content, "tail");
+    }
+
+    #[test]
+    fn sse_parser_reports_a_provider_that_ignored_streaming() {
+        let mut parser = SseParser::default();
+        let raw = r#"{"choices":[{"message":{"content":"plain reply"}}]}"#;
+        assert!(parser.feed(raw).is_empty());
+        assert!(!parser.saw_sse());
+    }
+
+    #[test]
+    fn utf8_decoder_waits_for_split_multibyte_characters() {
+        let text = "سلام"; // each letter is two UTF-8 bytes
+        let bytes = text.as_bytes();
+        let mut decoder = Utf8StreamDecoder::default();
+        assert_eq!(decoder.push(&bytes[..3]), "س");
+        assert_eq!(decoder.push(&bytes[3..]), "لام");
+        // Invalid bytes are dropped rather than poisoning the rest.
+        let mut decoder = Utf8StreamDecoder::default();
+        assert_eq!(decoder.push(&[0xFF, b'o', b'k']), "ok");
+        // ASCII arrives unchanged.
+        let mut decoder = Utf8StreamDecoder::default();
+        assert_eq!(decoder.push(b"hello"), "hello");
     }
 
     #[test]

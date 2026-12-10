@@ -3,13 +3,14 @@
 
 mod ai;
 mod domain;
+mod export;
 mod prompt;
 mod store;
 mod suggestion_engine;
 mod summary;
 mod views;
 
-use domain::{Settings, Story, StoryInfo, now_ms};
+use domain::{Appearance, Settings, Story, StoryInfo, now_ms};
 use std::cmp::Ordering;
 use views::{library::Library, settings::SettingsView, setup::Setup, writer::Writer};
 use wasm_bindgen::JsCast;
@@ -40,6 +41,7 @@ fn app() -> Html {
     let autosave = use_state(|| AutosaveState::Saved);
     let settings_error = use_state(|| None::<String>);
     let theme = use_state(store::load_theme);
+    let appearance = use_state(store::load_appearance);
 
     // Debounced autosave: the last write wins, and unmount cancels the timer.
     let autosave_initialized = use_mut_ref(|| false);
@@ -117,6 +119,26 @@ fn app() -> Html {
                 let _ = root.set_attribute("data-theme", theme);
             }
             if let Err(message) = store::save_theme(theme) {
+                web_sys::console::warn_1(&message.into());
+            }
+            move || {}
+        });
+    }
+
+    // Reading preferences are attributes on <html>; the stylesheet reacts to
+    // them, so they apply instantly to every view, including mid-writing.
+    {
+        let appearance = appearance.clone();
+        use_effect_with((*appearance).clone(), move |appearance| {
+            if let Some(document) = web_sys::window().and_then(|window| window.document())
+                && let Some(root) = document.document_element()
+            {
+                let _ = root.set_attribute("data-font-size", &appearance.font_size);
+                let _ = root.set_attribute("data-font-family", &appearance.font_family);
+                let _ = root.set_attribute("data-line-height", &appearance.line_height);
+                let _ = root.set_attribute("data-reading-width", &appearance.reading_width);
+            }
+            if let Err(message) = store::save_appearance(appearance) {
                 web_sys::console::warn_1(&message.into());
             }
             move || {}
@@ -231,6 +253,24 @@ fn app() -> Html {
         Callback::from(move |value: String| theme.set(value))
     };
 
+    let on_appearance = {
+        let appearance = appearance.clone();
+        Callback::from(move |updated: Appearance| appearance.set(updated.sanitized()))
+    };
+
+    // Writing options changed from inside the writer apply immediately; the
+    // Settings view remains the place that reports save errors.
+    let on_quick_settings = {
+        let settings = settings.clone();
+        Callback::from(move |updated: Settings| {
+            let updated = updated.sanitized();
+            if let Err(message) = store::save_settings(&updated) {
+                web_sys::console::warn_1(&message.into());
+            }
+            settings.set(updated);
+        })
+    };
+
     let autosave_label = match *autosave {
         AutosaveState::Saved => "Saved",
         AutosaveState::Saving => "Saving…",
@@ -251,6 +291,10 @@ fn app() -> Html {
                 (View::Settings, _) => html! {
                     <SettingsView
                         settings={(*settings).clone()}
+                        appearance={(*appearance).clone()}
+                        theme={(*theme).clone()}
+                        on_appearance={on_appearance}
+                        on_theme={on_theme}
                         on_save={on_save_settings}
                         on_cancel={on_cancel_settings}
                         error={(*settings_error).clone()}
@@ -260,6 +304,9 @@ fn app() -> Html {
                     <Writer
                         story={story}
                         settings={(*settings).clone()}
+                        appearance={(*appearance).clone()}
+                        on_appearance={on_appearance}
+                        on_settings={on_quick_settings}
                         on_update={on_update}
                         on_back={on_back}
                     />

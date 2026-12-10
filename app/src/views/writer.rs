@@ -1,7 +1,11 @@
-use crate::ai;
-use crate::domain::{Settings, Story, clamp_suggestions, format_updated, now_ms};
+use crate::ai::{self, StreamDelta};
+use crate::domain::{
+    Appearance, STYLES, Settings, Story, clamp_suggestions, format_updated, now_ms, style_label,
+    text_direction,
+};
+use crate::views::controls::Segmented;
 use crate::{prompt, store, suggestion_engine, summary};
-use gloo_timers::callback::Timeout;
+use gloo_timers::callback::{Interval, Timeout};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::HtmlTextAreaElement;
@@ -9,11 +13,17 @@ use yew::prelude::*;
 
 const SUGGEST_DEBOUNCE_MS: u32 = 600;
 const COPY_FEEDBACK_MS: u32 = 1_500;
+/// Reasoning is streamed into the UI, but a rambling model must not grow it
+/// without bound.
+const REASONING_CHAR_LIMIT: usize = 2_400;
 
 #[derive(Properties, PartialEq)]
 pub struct WriterProps {
     pub story: Story,
     pub settings: Settings,
+    pub appearance: Appearance,
+    pub on_appearance: Callback<Appearance>,
+    pub on_settings: Callback<Settings>,
     pub on_update: Callback<Story>,
     pub on_back: Callback<MouseEvent>,
 }
@@ -21,8 +31,21 @@ pub struct WriterProps {
 #[derive(Clone, PartialEq)]
 enum SuggestState {
     Loading,
-    Ready { offline: bool, items: Vec<String> },
-    Failed { error: String, items: Vec<String> },
+    /// Tokens are still arriving: completed items plus the sentence being
+    /// written, and whatever reasoning the model chose to share.
+    Streaming {
+        items: Vec<String>,
+        partial: Option<String>,
+        reasoning: String,
+    },
+    Ready {
+        offline: bool,
+        items: Vec<String>,
+    },
+    Failed {
+        error: String,
+        items: Vec<String>,
+    },
 }
 
 async fn copy_text(text: &str) -> bool {
@@ -46,6 +69,19 @@ async fn copy_text(text: &str) -> bool {
     JsFuture::from(navigator.clipboard().write_text(text))
         .await
         .is_ok()
+}
+
+/// Keeps only the tail of a growing reasoning text, so the panel always shows
+/// the latest thought and memory stays bounded.
+fn push_reasoning(buffer: &mut String, chunk: &str) {
+    buffer.push_str(chunk);
+    let count = buffer.chars().count();
+    if count > REASONING_CHAR_LIMIT {
+        *buffer = buffer
+            .chars()
+            .skip(count - REASONING_CHAR_LIMIT)
+            .collect::<String>();
+    }
 }
 
 #[function_component(Writer)]
@@ -159,22 +195,70 @@ pub fn writer(props: &WriterProps) -> Html {
                         return;
                     }
 
-                    let user = prompt::build_user_prompt(&info, &summary, &paragraphs, num);
-                    match ai::chat(&settings, prompt::build_system_prompt(), &user).await {
+                    let user =
+                        prompt::build_user_prompt(&info, &summary, &paragraphs, num, &settings);
+
+                    // Streaming state is accumulated here and mirrored into
+                    // Yew state after every delta.
+                    let stream_raw = std::rc::Rc::new(std::cell::RefCell::new(
+                        prompt::SuggestionStream::default(),
+                    ));
+                    let reasoning = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+                    let on_delta = {
+                        let suggestions = suggestions.clone();
+                        let stream_raw = stream_raw.clone();
+                        let reasoning = reasoning.clone();
+                        let seq = seq.clone();
+                        move |delta: StreamDelta| {
+                            if *seq.borrow() != my {
+                                return;
+                            }
+                            let mut reasoning = reasoning.borrow_mut();
+                            push_reasoning(&mut reasoning, &delta.reasoning);
+                            if delta.content.is_empty() {
+                                // Reasoning can arrive after content; keep
+                                // whatever was already streamed on screen.
+                                let (items, partial) = stream_raw.borrow().snapshot();
+                                suggestions.set(SuggestState::Streaming {
+                                    items,
+                                    partial,
+                                    reasoning: (*reasoning).clone(),
+                                });
+                                return;
+                            }
+                            let mut stream = stream_raw.borrow_mut();
+                            stream.push(&delta.content);
+                            let (items, partial) = stream.snapshot();
+                            suggestions.set(SuggestState::Streaming {
+                                items,
+                                partial,
+                                reasoning: (*reasoning).clone(),
+                            });
+                        }
+                    };
+
+                    match ai::chat_stream(&settings, prompt::build_system_prompt(), &user, on_delta)
+                        .await
+                    {
                         Ok(text) => {
                             if is_stale() {
                                 return;
                             }
-                            match prompt::extract_suggestions(&text) {
-                                Some(items) => suggestions.set(SuggestState::Ready {
-                                    offline: false,
-                                    items: items.into_iter().take(num).collect(),
-                                }),
-                                None => suggestions.set(SuggestState::Failed {
+                            let streamed = stream_raw.borrow().snapshot();
+                            let items = prompt::extract_suggestions(&text)
+                                .or_else(|| (!streamed.0.is_empty()).then_some(streamed.0.clone()))
+                                .unwrap_or_default();
+                            if items.is_empty() {
+                                suggestions.set(SuggestState::Failed {
                                     error: "The AI reply could not be parsed into suggestions."
                                         .to_string(),
                                     items: offline(),
-                                }),
+                                });
+                            } else {
+                                suggestions.set(SuggestState::Ready {
+                                    offline: false,
+                                    items: items.into_iter().take(num).collect(),
+                                });
                             }
                         }
                         Err(e) => {
@@ -278,6 +362,11 @@ pub fn writer(props: &WriterProps) -> Html {
         })
     };
 
+    let on_accept = {
+        let append = append_paragraph.clone();
+        Callback::from(move |text: String| append(text))
+    };
+
     let title = if props.story.info.title.trim().is_empty() {
         "Untitled story".to_string()
     } else {
@@ -285,8 +374,31 @@ pub fn writer(props: &WriterProps) -> Html {
     };
     let now = now_ms();
 
+    // The composer follows the draft's own script; before the first word it
+    // follows the last paragraph, since that is what it continues.
+    let composer_dir = {
+        let draft_text = draft.trim();
+        if draft_text.is_empty() {
+            props
+                .story
+                .paragraphs
+                .last()
+                .map(|p| text_direction(p))
+                .unwrap_or("ltr")
+        } else {
+            text_direction(draft_text)
+        }
+    };
+
     html! {
         <div class="view writer">
+            <div class="writer-ambience" aria-hidden="true">
+                <span class="mote mote-1"></span>
+                <span class="mote mote-2"></span>
+                <span class="mote mote-3"></span>
+                <span class="mote mote-4"></span>
+            </div>
+
             <header class="topbar writer-topbar">
                 <button class="btn ghost back-btn" onclick={props.on_back.clone()}>
                     <span aria-hidden="true">{ "←" }</span>
@@ -294,9 +406,14 @@ pub fn writer(props: &WriterProps) -> Html {
                 </button>
                 <div class="writer-title-block">
                     <p class="eyebrow">{ "Your story" }</p>
-                    <h1 class="brand">{ title }</h1>
+                    <h1 class="brand" dir={text_direction(&title)}>{ title.clone() }</h1>
                 </div>
-                <span class="spacer" />
+                <WriterTools
+                    appearance={props.appearance.clone()}
+                    settings={props.settings.clone()}
+                    on_appearance={props.on_appearance.clone()}
+                    on_settings={props.on_settings.clone()}
+                />
             </header>
 
             <div class="writer-meta">
@@ -311,7 +428,9 @@ pub fn writer(props: &WriterProps) -> Html {
             </div>
 
             if !props.story.info.premise.trim().is_empty() {
-                <p class="writer-premise">{ props.story.info.premise.clone() }</p>
+                <p class="writer-premise" dir={text_direction(&props.story.info.premise)}>
+                    { props.story.info.premise.clone() }
+                </p>
             }
 
             if let Some(notice) = (*summary_notice).clone() {
@@ -333,7 +452,9 @@ pub fn writer(props: &WriterProps) -> Html {
                                 <p>{ "Start with a small moment. The story only has to begin once." }</p>
                             </div>
                         } else {
-                            { for props.story.paragraphs.iter().map(|p| html! { <p class="paragraph">{ p }</p> }) }
+                            { for props.story.paragraphs.iter().map(|p| html! {
+                                <p class="paragraph" dir={text_direction(p)}>{ p }</p>
+                            }) }
                         }
                     </section>
 
@@ -346,6 +467,7 @@ pub fn writer(props: &WriterProps) -> Html {
                             id="composer-box"
                             rows={6}
                             placeholder="Continue the story…"
+                            dir={composer_dir}
                             value={(*draft).clone()}
                             oninput={on_draft}
                             onkeydown={on_keydown}
@@ -369,16 +491,15 @@ pub fn writer(props: &WriterProps) -> Html {
                 <aside class="writer-rail" aria-label="Suggestions">
                     { match &*suggestions {
                         SuggestState::Loading => html! {
-                            <section class="suggestions">
-                                <div class="suggest-head">
-                                    <h3>{ "Suggestions" }</h3>
-                                    <span class="thinking" aria-hidden="true"></span>
-                                </div>
-                                <div class="suggest-grid">
-                                    { for (0..clamp_suggestions(props.settings.num_suggestions))
-                                        .map(|_| html! { <div class="skeleton card-skeleton" /> }) }
-                                </div>
-                            </section>
+                            <WaitingPanel count={clamp_suggestions(props.settings.num_suggestions)} />
+                        },
+                        SuggestState::Streaming { items, partial, reasoning } => html! {
+                            <StreamingList
+                                items={items.clone()}
+                                partial={partial.clone()}
+                                reasoning={reasoning.clone()}
+                                count={clamp_suggestions(props.settings.num_suggestions)}
+                            />
                         },
                         SuggestState::Ready { offline, items } => html! {
                             <SuggestList
@@ -387,10 +508,7 @@ pub fn writer(props: &WriterProps) -> Html {
                                 error={None::<String>}
                                 copied_idx={*copied_idx}
                                 copy_failed_idx={*copy_failed_idx}
-                                on_accept={Callback::from({
-                                    let append = append_paragraph.clone();
-                                    move |text: String| append(text)
-                                })}
+                                on_accept={on_accept.clone()}
                                 on_copy={on_copy.clone()}
                                 on_regenerate={on_regenerate.clone()}
                             />
@@ -402,10 +520,7 @@ pub fn writer(props: &WriterProps) -> Html {
                                 error={Some(error.clone())}
                                 copied_idx={*copied_idx}
                                 copy_failed_idx={*copy_failed_idx}
-                                on_accept={Callback::from({
-                                    let append = append_paragraph.clone();
-                                    move |text: String| append(text)
-                                })}
+                                on_accept={on_accept.clone()}
                                 on_copy={on_copy.clone()}
                                 on_regenerate={on_regenerate.clone()}
                             />
@@ -414,6 +529,307 @@ pub fn writer(props: &WriterProps) -> Html {
                 </aside>
             </div>
         </div>
+    }
+}
+
+#[derive(Properties, PartialEq)]
+struct WriterToolsProps {
+    appearance: Appearance,
+    settings: Settings,
+    on_appearance: Callback<Appearance>,
+    on_settings: Callback<Settings>,
+}
+
+/// The "Aa" panel: reading preferences and suggestion options are editable
+/// without leaving the page being written.
+#[function_component(WriterTools)]
+fn writer_tools(props: &WriterToolsProps) -> Html {
+    // Everything the callbacks touch is cloned first: props are borrowed and
+    // Callback requires 'static closures.
+    let current_appearance = props.appearance.clone();
+    let current_settings = props.settings.clone();
+    let appearance = move |field: &'static str, value: String| {
+        let mut next = current_appearance.clone();
+        match field {
+            "font_size" => next.font_size = value,
+            "font_family" => next.font_family = value,
+            "line_height" => next.line_height = value,
+            _ => next.reading_width = value,
+        }
+        next
+    };
+    let set_appearance = {
+        let on = props.on_appearance.clone();
+        let appearance = appearance.clone();
+        move |field: &'static str, value: String| {
+            let next = appearance(field, value);
+            on.emit(next);
+        }
+    };
+    let settings = move |change: &dyn Fn(&mut Settings)| {
+        let mut next = current_settings.clone();
+        change(&mut next);
+        next
+    };
+    let set_settings = {
+        let on = props.on_settings.clone();
+        let settings = settings.clone();
+        move |change: &dyn Fn(&mut Settings)| on.emit(settings(change))
+    };
+
+    let font_size = {
+        let set = set_appearance.clone();
+        Callback::from(move |value: String| set("font_size", value))
+    };
+    let font_family = {
+        let set = set_appearance.clone();
+        Callback::from(move |value: String| set("font_family", value))
+    };
+    let line_height = {
+        let set = set_appearance.clone();
+        Callback::from(move |value: String| set("line_height", value))
+    };
+    let reading_width = {
+        let set = set_appearance.clone();
+        Callback::from(move |value: String| set("reading_width", value))
+    };
+
+    let on_count = {
+        let set = set_settings.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
+            if let Ok(value) = input.value().trim().parse::<usize>() {
+                set(&move |s: &mut Settings| s.num_suggestions = value);
+            }
+        })
+    };
+    let on_min = {
+        let set = set_settings.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
+            if let Ok(value) = input.value().trim().parse::<u32>() {
+                set(&move |s: &mut Settings| s.min_words = value);
+            }
+        })
+    };
+    let on_max = {
+        let set = set_settings.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: web_sys::HtmlInputElement = e.target_unchecked_into();
+            if let Ok(value) = input.value().trim().parse::<u32>() {
+                set(&move |s: &mut Settings| s.max_words = value);
+            }
+        })
+    };
+    let on_style = {
+        let set = set_settings.clone();
+        Callback::from(move |e: Event| {
+            let select: web_sys::HtmlSelectElement = e.target_unchecked_into();
+            let value = select.value();
+            set(&move |s: &mut Settings| s.style = value.clone());
+        })
+    };
+
+    html! {
+        <details class="writer-tools">
+            <summary class="btn ghost" aria-label="Display and writing options">
+                <span class="tools-glyph" aria-hidden="true">{ "Aa" }</span>
+                <span>{ "Options" }</span>
+            </summary>
+            <div class="writer-tools-panel">
+                <section class="tools-group">
+                    <h4>{ "Reading" }</h4>
+                    <Segmented
+                        label="Text size"
+                        options={vec![("sm", "S"), ("md", "M"), ("lg", "L"), ("xl", "XL")]}
+                        value={props.appearance.font_size.clone()}
+                        on_select={font_size}
+                    />
+                    <Segmented
+                        label="Typeface"
+                        options={vec![("serif", "Serif"), ("sans", "Sans")]}
+                        value={props.appearance.font_family.clone()}
+                        on_select={font_family}
+                    />
+                    <Segmented
+                        label="Line spacing"
+                        options={vec![("compact", "Compact"), ("normal", "Normal"), ("airy", "Airy")]}
+                        value={props.appearance.line_height.clone()}
+                        on_select={line_height}
+                    />
+                    <Segmented
+                        label="Page width"
+                        options={vec![("narrow", "Narrow"), ("normal", "Normal"), ("wide", "Wide")]}
+                        value={props.appearance.reading_width.clone()}
+                        on_select={reading_width}
+                    />
+                </section>
+
+                <section class="tools-group">
+                    <h4>{ "Suggestions" }</h4>
+                    <label class="tools-field" for="tools-count">
+                        <span>{ "How many" }</span>
+                        <input
+                            id="tools-count"
+                            type="number"
+                            min="1"
+                            max="8"
+                            value={props.settings.num_suggestions.to_string()}
+                            oninput={on_count}
+                        />
+                    </label>
+                    <div class="tools-row">
+                        <label class="tools-field" for="tools-min">
+                            <span>{ "Shortest" }</span>
+                            <input
+                                id="tools-min"
+                                type="number"
+                                min="20"
+                                max="400"
+                                step="10"
+                                value={props.settings.min_words.to_string()}
+                                oninput={on_min}
+                            />
+                        </label>
+                        <label class="tools-field" for="tools-max">
+                            <span>{ "Longest" }</span>
+                            <input
+                                id="tools-max"
+                                type="number"
+                                min="40"
+                                max="600"
+                                step="10"
+                                value={props.settings.max_words.to_string()}
+                                oninput={on_max}
+                            />
+                        </label>
+                    </div>
+                    <label class="tools-field" for="tools-style">
+                        <span>{ "Voice" }</span>
+                        <select id="tools-style" value={props.settings.style.clone()} onchange={on_style}>
+                            { for STYLES.iter().map(|(id, label)| html! {
+                                <option value={*id} selected={props.settings.style == *id}>{ *label }</option>
+                            }) }
+                        </select>
+                    </label>
+                    <p class="hint">{ format!("Words per suggestion · voice: {}", style_label(&props.settings.style)) }</p>
+                </section>
+            </div>
+        </details>
+    }
+}
+
+const WAITING_PHRASES: [&str; 6] = [
+    "Reading the room…",
+    "Listening to your characters…",
+    "Weighing what comes next…",
+    "Following the thread…",
+    "Checking continuity…",
+    "Sharpening a sentence…",
+];
+
+#[derive(Properties, PartialEq)]
+struct WaitingProps {
+    count: usize,
+}
+
+/// The pre-answer state: rotating phrases and a live clock so a slow provider
+/// never looks frozen.
+#[function_component(WaitingPanel)]
+fn waiting_panel(props: &WaitingProps) -> Html {
+    let seconds = use_state(|| 0u32);
+    {
+        let seconds = seconds.clone();
+        use_effect_with((), move |_| {
+            let interval = Interval::new(1_000, move || seconds.set(*seconds + 1));
+            move || drop(interval)
+        });
+    }
+    let phrase = WAITING_PHRASES[(*seconds as usize / 3) % WAITING_PHRASES.len()];
+
+    html! {
+        <section class="suggestions waiting">
+            <div class="suggest-head">
+                <h3>{ "Suggestions" }</h3>
+                <span class="thinking" aria-hidden="true"></span>
+                <span class="waiting-time" aria-hidden="true">{ format!("{}s", *seconds) }</span>
+            </div>
+            <div class="waiting-status">
+                <span class="waiting-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="waiting-phrase" aria-hidden="true">{ phrase }</span>
+                <span class="sr-only" role="status">{ "Generating suggestions…" }</span>
+            </div>
+            <div class="waiting-progress" aria-hidden="true"><span></span></div>
+            <div class="suggest-grid">
+                { for (0..props.count).map(|_| html! { <div class="skeleton card-skeleton" /> }) }
+            </div>
+        </section>
+    }
+}
+
+#[derive(Properties, PartialEq)]
+struct StreamingProps {
+    items: Vec<String>,
+    partial: Option<String>,
+    reasoning: String,
+    count: usize,
+}
+
+#[function_component(StreamingList)]
+fn streaming_list(props: &StreamingProps) -> Html {
+    let nothing_yet = props.items.is_empty() && props.partial.is_none();
+    html! {
+        <section class="suggestions streaming">
+            <div class="suggest-head">
+                <h3>{ "Suggestions" }</h3>
+                <span class="badge">{ "AI" }</span>
+                <span class="streaming-live" aria-hidden="true"></span>
+            </div>
+
+            if !props.reasoning.is_empty() {
+                <details class="reasoning" open=true>
+                    <summary>
+                        <span class="reasoning-dot" aria-hidden="true"></span>
+                        { "The model is thinking" }
+                    </summary>
+                    <p class="reasoning-text">{ props.reasoning.clone() }</p>
+                </details>
+            }
+
+            if nothing_yet {
+                <div class="waiting-status">
+                    <span class="waiting-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span class="waiting-phrase">{ "The first words are on their way…" }</span>
+                </div>
+                <div class="suggest-grid">
+                    { for (0..props.count).map(|_| html! { <div class="skeleton card-skeleton" /> }) }
+                </div>
+            } else {
+                <div class="suggest-grid">
+                    { for props.items.iter().enumerate().map(|(i, text)| html! {
+                        <article class="suggest-card streamed">
+                            <div class="suggest-card-head">
+                                <span class="suggest-number" aria-hidden="true">{ format!("{:02}", i + 1) }</span>
+                                <span class="suggest-kicker">{ "Continuation" }</span>
+                            </div>
+                            <p class="suggest-text" dir={text_direction(text)}>{ text.clone() }</p>
+                        </article>
+                    }) }
+                    if let Some(partial) = &props.partial {
+                        <article class="suggest-card streaming">
+                            <div class="suggest-card-head">
+                                <span class="suggest-number" aria-hidden="true">
+                                    { format!("{:02}", props.items.len() + 1) }
+                                </span>
+                                <span class="suggest-kicker">{ "Writing…" }</span>
+                                <span class="caret" aria-hidden="true"></span>
+                            </div>
+                            <p class="suggest-text" dir={text_direction(partial)}>{ partial.clone() }</p>
+                        </article>
+                    }
+                </div>
+            }
+        </section>
     }
 }
 
@@ -471,7 +887,7 @@ pub fn suggest_list(props: &SuggestListProps) -> Html {
                                     <span class="suggest-number" aria-hidden="true">{ format!("{:02}", i + 1) }</span>
                                     <span class="suggest-kicker">{ "Continuation" }</span>
                                 </div>
-                                <p class="suggest-text">{ text.clone() }</p>
+                                <p class="suggest-text" dir={text_direction(text)}>{ text.clone() }</p>
                                 <div class="suggest-actions">
                                     <button
                                         class="btn primary"

@@ -1,4 +1,4 @@
-use crate::domain::StoryInfo;
+use crate::domain::{Settings, StoryInfo};
 
 /// Char budget for the story text inside a prompt. 16 000 chars ≈ 4 k tokens,
 /// safely below every preset's context window.
@@ -86,11 +86,25 @@ pub fn story_text(summary: &str, paragraphs: &[String], limit: usize) -> String 
     sections.join("\n\n")
 }
 
+/// How a writing style shapes the model's voice.
+pub fn style_instruction(style: &str) -> &'static str {
+    match style {
+        "formal" => "Use a formal, literary register with measured, polished sentences.",
+        "conversational" => {
+            "Keep the narration conversational and immediate, the way the book speaks."
+        }
+        "poetic" => "Lean into lyrical, poetic imagery without losing the plot.",
+        "terse" => "Keep sentences terse and propulsive; cut every unnecessary word.",
+        _ => "Match the voice, tone and register already established by the book.",
+    }
+}
+
 pub fn build_user_prompt(
     info: &StoryInfo,
     summary: &str,
     paragraphs: &[String],
     num: usize,
+    settings: &Settings,
 ) -> String {
     let mut prompt = String::from("Story bible:\n");
     let mut push_line = |label: &str, value: &str| {
@@ -124,12 +138,17 @@ pub fn build_user_prompt(
     }
 
     prompt.push_str(&format!(
-        "\nWrite the next paragraph (100-200 words) continuing directly after the \
-         last paragraph. Return exactly {num} diverse continuations as JSON only, \
+        "\nWrite the next paragraph ({min}-{max} words) continuing directly after the \
+         last paragraph. {style}\n\
+         Write in the same language and script as the story text.\n\
+         Return exactly {num} diverse continuations as JSON only, \
          in this shape:\n{{\"suggestions\": [\"...\", \"...\"]}}\n\
          Each continuation must keep character names and established facts, match \
          the genre and tone, avoid wording already used in the story, and differ \
-         from the others in event or angle."
+         from the others in event or angle.",
+        min = settings.min_words,
+        max = settings.max_words,
+        style = style_instruction(&settings.style),
     ));
     prompt
 }
@@ -164,6 +183,97 @@ pub fn extract_suggestions(raw: &str) -> Option<Vec<String>> {
     } else {
         Some(blocks)
     }
+}
+
+/// Reads suggestion strings out of a JSON reply that is still arriving:
+/// complete strings become cards immediately, the last one stays "partial"
+/// so the writer can show it being typed.
+#[derive(Default)]
+pub struct SuggestionStream {
+    raw: String,
+}
+
+impl SuggestionStream {
+    pub fn push(&mut self, chunk: &str) {
+        self.raw.push_str(chunk);
+    }
+
+    /// `(completed, in_progress)`; both empty while the array has not started.
+    pub fn snapshot(&self) -> (Vec<String>, Option<String>) {
+        let Some(key) = self.raw.find("\"suggestions\"") else {
+            return (Vec::new(), None);
+        };
+        let rest = &self.raw[key + "\"suggestions\"".len()..];
+        let Some(bracket) = rest.find('[') else {
+            return (Vec::new(), None);
+        };
+        parse_string_array(&rest[bracket + 1..])
+    }
+}
+
+/// Walks a JSON array body of strings without requiring it to be complete.
+fn parse_string_array(body: &str) -> (Vec<String>, Option<String>) {
+    let chars: Vec<char> = body.chars().collect();
+    let mut items = Vec::new();
+    let mut i = 0;
+    loop {
+        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == ',') {
+            i += 1;
+        }
+        if i >= chars.len() || chars[i] == ']' {
+            break;
+        }
+        if chars[i] != '"' {
+            // Tolerate stray tokens between strings rather than stalling.
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut text = String::new();
+        let mut closed = false;
+        while i < chars.len() {
+            match chars[i] {
+                '\\' if i + 1 < chars.len() => {
+                    match chars[i + 1] {
+                        'n' => text.push('\n'),
+                        't' => text.push('\t'),
+                        '"' => text.push('"'),
+                        '\\' => text.push('\\'),
+                        'u' => {
+                            if i + 5 < chars.len() {
+                                let hex: String = chars[i + 2..i + 6].iter().collect();
+                                if let Ok(code) = u32::from_str_radix(&hex, 16)
+                                    && let Some(ch) = char::from_u32(code)
+                                {
+                                    text.push(ch);
+                                }
+                                i += 4;
+                            }
+                        }
+                        other => text.push(other),
+                    }
+                    i += 2;
+                }
+                '"' => {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                c => {
+                    text.push(c);
+                    i += 1;
+                }
+            }
+        }
+        if closed {
+            if !text.trim().is_empty() {
+                items.push(text.trim().to_string());
+            }
+        } else {
+            return (items, Some(text));
+        }
+    }
+    (items, None)
 }
 
 /// Returns the first balanced JSON object in the text, string-aware so braces
@@ -229,7 +339,7 @@ mod tests {
 
     #[test]
     fn prompt_contains_the_bible_and_the_contract() {
-        let prompt = build_user_prompt(&info(), "", &paragraphs(2), 3);
+        let prompt = build_user_prompt(&info(), "", &paragraphs(2), 3, &Settings::default());
         assert!(prompt.contains("Title: The Locked Room"));
         assert!(prompt.contains("Genre: Mystery"));
         assert!(prompt.contains("Premise: A detective"));
@@ -237,7 +347,10 @@ mod tests {
         assert!(prompt.contains("Tone: Dark"));
         assert!(prompt.contains("exactly 3 diverse continuations"));
         assert!(prompt.contains(r#"{"suggestions": ["...", "..."]}"#));
-        assert!(!build_user_prompt(&StoryInfo::default(), "", &[], 2).contains("- Title:"));
+        assert!(
+            !build_user_prompt(&StoryInfo::default(), "", &[], 2, &Settings::default())
+                .contains("- Title:")
+        );
     }
 
     #[test]
@@ -250,15 +363,33 @@ mod tests {
     #[test]
     fn prompt_echoes_the_last_paragraph_to_anchor_the_continuation() {
         let paras = paragraphs(3);
-        let prompt = build_user_prompt(&info(), "", &paras, 3);
+        let prompt = build_user_prompt(&info(), "", &paras, 3, &Settings::default());
         assert!(prompt.contains("Last paragraph (continue from here):"));
         assert!(prompt.contains("Paragraph number 2 text."));
-        assert!(build_user_prompt(&info(), "", &[], 3).contains("Story so far"));
+        assert!(
+            build_user_prompt(&info(), "", &[], 3, &Settings::default()).contains("Story so far")
+        );
+    }
+
+    #[test]
+    fn prompt_carries_writing_options() {
+        let settings = Settings {
+            min_words: 60,
+            max_words: 140,
+            style: "terse".to_string(),
+            ..Settings::default()
+        };
+        let prompt = build_user_prompt(&info(), "", &paragraphs(2), 3, &settings);
+        assert!(prompt.contains("60-140 words"));
+        assert!(prompt.contains("terse and propulsive"));
+        assert!(prompt.contains("same language and script"));
+        assert_eq!(style_instruction("nope"), style_instruction("match"));
+        assert_ne!(style_instruction("formal"), style_instruction("poetic"));
     }
 
     #[test]
     fn prompt_demands_diversity_and_anti_repetition() {
-        let prompt = build_user_prompt(&info(), "", &paragraphs(2), 3);
+        let prompt = build_user_prompt(&info(), "", &paragraphs(2), 3, &Settings::default());
         assert!(prompt.contains("diverse continuations"));
         assert!(prompt.contains("avoid wording already used in the story"));
         assert!(prompt.contains("differ from the others in event or angle"));
@@ -270,7 +401,7 @@ mod tests {
             "Opening line.".to_string(),
             format!("{} END-MARKER", "y".repeat(20_000)),
         ];
-        let prompt = build_user_prompt(&info(), "", &paragraphs, 3);
+        let prompt = build_user_prompt(&info(), "", &paragraphs, 3, &Settings::default());
         // the anchor still points at the end of the story…
         assert!(prompt.contains("END-MARKER"));
         // …but neither the story text nor the echo repeats the whole chapter
@@ -283,7 +414,13 @@ mod tests {
         let long: Vec<String> = (0..10)
             .map(|i| format!("Paragraph {i} {}", "x".repeat(3_000)))
             .collect();
-        let prompt = build_user_prompt(&info(), "Mara found the key.", &long, 3);
+        let prompt = build_user_prompt(
+            &info(),
+            "Mara found the key.",
+            &long,
+            3,
+            &Settings::default(),
+        );
         assert!(prompt.contains("[Story summary so far]\nMara found the key."));
         assert!(prompt.contains("[Opening]"));
         assert!(!prompt.contains(&long[4]));
@@ -366,6 +503,53 @@ mod tests {
         // the opening cannot be added, the newest paragraph still can
         assert!(text.contains("zzzz"));
         assert!(!text.contains("xxxx"));
+    }
+
+    #[test]
+    fn suggestion_stream_reveals_strings_as_they_complete() {
+        let mut stream = SuggestionStream::default();
+        assert_eq!(stream.snapshot(), (Vec::new(), None));
+        stream.push("{\"suggestions\": [\"The door");
+        let (items, partial) = stream.snapshot();
+        assert!(items.is_empty());
+        assert_eq!(partial.as_deref(), Some("The door"));
+
+        stream.push(" opened.\", \"The");
+        let (items, partial) = stream.snapshot();
+        assert_eq!(items, vec!["The door opened.".to_string()]);
+        assert_eq!(partial.as_deref(), Some("The"));
+
+        stream.push(" lantern flickered.\", \"A third");
+        let (items, partial) = stream.snapshot();
+        assert_eq!(
+            items,
+            vec![
+                "The door opened.".to_string(),
+                "The lantern flickered.".to_string()
+            ]
+        );
+        assert_eq!(partial.as_deref(), Some("A third"));
+    }
+
+    #[test]
+    fn suggestion_stream_decodes_escapes_and_stops_at_the_array_end() {
+        let mut stream = SuggestionStream::default();
+        stream.push(r#"{"suggestions": ["line\none \"quoted\"", "two"]} trailing"#);
+        let (items, partial) = stream.snapshot();
+        assert_eq!(
+            items,
+            vec!["line\none \"quoted\"".to_string(), "two".to_string()]
+        );
+        assert_eq!(partial, None);
+    }
+
+    #[test]
+    fn suggestion_stream_tolerates_prose_before_the_json() {
+        let mut stream = SuggestionStream::default();
+        stream.push("Sure, here you go: {\"suggestions\": [\"Alpha.");
+        let (items, partial) = stream.snapshot();
+        assert!(items.is_empty());
+        assert_eq!(partial.as_deref(), Some("Alpha."));
     }
 
     #[test]

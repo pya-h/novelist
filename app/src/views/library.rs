@@ -1,4 +1,5 @@
 use crate::domain::{Story, format_updated, now_ms};
+use crate::export;
 use yew::prelude::*;
 
 #[derive(Properties, PartialEq)]
@@ -18,6 +19,7 @@ pub fn library(props: &LibraryProps) -> Html {
     // a story is only destroyed by the second click, so a stray click cannot
     // lose a novel with no undo
     let pending_delete = use_state(|| None::<String>);
+    let export_error = use_state(|| None::<String>);
 
     let on_delete_click = {
         let pending_delete = pending_delete.clone();
@@ -68,6 +70,21 @@ pub fn library(props: &LibraryProps) -> Html {
                     </button>
                 </div>
             </header>
+
+            if let Some(error) = (*export_error).clone() {
+                <div class="error-banner" role="alert">
+                    <span>{ error }</span>
+                    <button
+                        class="btn ghost"
+                        onclick={{
+                            let export_error = export_error.clone();
+                            Callback::from(move |_| export_error.set(None))
+                        }}
+                    >
+                        { "Dismiss" }
+                    </button>
+                </div>
+            }
 
             if props.stories.is_empty() {
                 <div class="empty-state">
@@ -134,6 +151,44 @@ pub fn library(props: &LibraryProps) -> Html {
                                 if !story.info.premise.trim().is_empty() {
                                     <p class="card-premise">{ story.info.premise.clone() }</p>
                                 }
+                                <div class="card-actions">
+                                    <button
+                                        type="button"
+                                        class="btn ghost small"
+                                        title="Download this story as a Markdown file"
+                                        onclick={{
+                                            let story = (*story).clone();
+                                            let export_error = export_error.clone();
+                                            Callback::from(move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                match export::download_markdown(&story) {
+                                                    Ok(()) => export_error.set(None),
+                                                    Err(message) => export_error.set(Some(message)),
+                                                }
+                                            })
+                                        }}
+                                    >
+                                        { "Export .md" }
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="btn ghost small"
+                                        title="Open a printable page; choose “Save as PDF” in the print dialog"
+                                        onclick={{
+                                            let story = (*story).clone();
+                                            let export_error = export_error.clone();
+                                            Callback::from(move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                match export::print_story_pdf(&story) {
+                                                    Ok(()) => export_error.set(None),
+                                                    Err(message) => export_error.set(Some(message)),
+                                                }
+                                            })
+                                        }}
+                                    >
+                                        { "Print / PDF" }
+                                    </button>
+                                </div>
                                 <footer class="card-meta">
                                     <span>{ format!("{} words", story.word_count()) }</span>
                                     <span>{ format_updated(now, story.updated_at) }</span>

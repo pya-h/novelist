@@ -20,12 +20,21 @@ own key in Settings.
   Enter-to-add), and tone.
 - **Writer:** serif reading column, paragraph composer, per-story in-progress draft,
   word counts, story context, rolling-summary status, and accept / copy / regenerate
-  suggestions. **Ctrl+Enter** (or **Cmd+Enter**) adds a paragraph.
+  suggestions. **Ctrl+Enter** (or **Cmd+Enter**) adds a paragraph. An ambient background,
+  live waiting phrases with an elapsed clock, and an in-page **Options** panel keep the
+  writing session comfortable. Paragraphs (and the composer) auto-detect **LTR / RTL**
+  from their first strong character, so Persian, Arabic, Hebrew and Urdu books render
+  correctly.
 - **Responsive suggestion rail:** side-by-side reading + suggestions on desktop, stacked
   on mobile; skeletons, staggered entrance, clear offline/AI badge, inline errors and retry.
 - **Suggestion engine:** offline keyword-relevance templates are always available. AI mode
   requests exactly N diverse continuations as JSON; malformed AI output has an offline
   fallback, while provider/parse failures are reported rather than hidden.
+- **Live AI feedback:** OpenAI-compatible **streaming** fills each suggestion card as it is
+  written (with a caret), and model **reasoning/thinking** deltas are shown in a collapsible
+  panel. Providers that ignore streaming are handled transparently. When nothing streams,
+  rotating waiting phrases, an elapsed timer, and an indeterminate progress bar make slow
+  requests visibly alive.
 - **Whole-story continuity:** story bible + truncated opening/recent text + last paragraph;
   lazy rolling summary after `CONTEXT_CHAR_LIMIT`, refreshed every fourth accepted
   paragraph. Failed refreshes keep the previous summary and pace retries; they do not erase
@@ -33,15 +42,23 @@ own key in Settings.
 - **Persistence:** namespaced localStorage keys, ~800 ms debounced autosave, autosave
   **Saved / Saving / Save failed** indicator, page-hide flush, draft recovery, corrupt
   payload recovery, stale-response protection, and orphaned-draft cleanup.
-- **Theme:** **Auto / Light / Dark**, defaulting to `prefers-color-scheme`; remembered
-  locally. Warm parchment + ink light theme and warm dark theme share semantic tokens.
+- **Theme & reading preferences:** **Auto / Light / Dark**, plus text size, serif/sans
+  typeface, line spacing, and page width. All are applied instantly, remembered locally,
+  and also editable from the writer's Options panel. Warm parchment + ink light theme and
+  warm dark theme share semantic tokens.
 - **Motion & accessibility:** view transitions, card/suggestion entrance, hover/press
   feedback, shimmer, autosave pulse; keyboard access; visible focus; responsive layout;
   `prefers-reduced-motion` disables animation and transitions. No remote fonts or assets.
 - **Settings:** provider preset (OpenRouter default, Groq, HuggingFace router, custom),
-  base URL, API key, model + live model list where supported, suggestions per paragraph
-  (1–8), connection test, invalidation of stale results, and typed provider errors,
-  timeout, rate limits, and request-id protection. Numeric counts are clamped.
+  base URL, API key, a proper model picker backed by the provider list (filterable, with a
+  manual id fallback and a **local cache** so lists are not refetched every visit), a model
+  status indicator (available / key rejected / rate limited / unreachable / not checked),
+  suggestions per paragraph (1–8), suggestion length range, suggestion voice/style,
+  connection test, invalidation of stale results, and typed provider errors, timeout,
+  rate limits, and request-id protection. Numeric counts are clamped.
+- **Export:** every library card can download the story as **Markdown** or open a
+  print-ready page for **PDF** (the browser's print dialog → *Save as PDF*, which keeps
+  RTL text and fonts correct).
 
 The current theme and story text are kept in localStorage. **An API key, when supplied,
 also stays in localStorage** and is sent only to the provider base URL you configure; it is
@@ -66,8 +83,10 @@ Production output is built with `cd app && trunk build --release`.
 2. Write the next paragraph and choose **Add paragraph**, **Ctrl+Enter**, or **Cmd+Enter**.
 3. Review suggestions: **Use this** accepts a continuation, **Copy** copies it, and
    **Regenerate** asks for another set. You can always write your own paragraph instead.
-4. **Settings** chooses a provider, key, model, and number of suggestions. With no key,
-   offline suggestions remain available.
+4. **Settings** chooses a provider, key, model, number/size/voice of suggestions, theme,
+   and reading preferences. With no key, offline suggestions remain available.
+5. **Export .md** downloads a Markdown copy of a story; **Print / PDF** opens a printable
+   page (choose *Save as PDF* in the dialog).
 
 ## Provider presets
 
@@ -81,8 +100,9 @@ API key only when you choose to enter one.
 | huggingface | `https://router.huggingface.co/v1` | HF token | **needs PRO/credits**; not a free tier |
 | custom | user-entered | user-entered | any OpenAI-compatible endpoint |
 
-The model field accepts a model id; **Fetch models** populates suggestions when the provider
-supports listing. A test connection sends a tiny `ping`, not story content.
+The model picker accepts either a listed model or any manually typed id; **Refresh list**
+fetches the provider's catalogue and caches it locally. A test connection sends a tiny
+`ping`, not story content, and its result feeds the status indicator.
 
 ## Honest limitations
 
@@ -99,7 +119,9 @@ supports listing. A test connection sends a tiny `ping`, not story content.
   provider key should not be used on a shared browser.
 - AI output cannot guarantee perfect continuity; the rolling summary improves long-story
   context but provider quality, rate limits, and model mistakes still matter.
-- Not implemented: rich text, paragraph editing/reordering, story export, duplicate/rename,
+- Print-to-PDF depends on the browser's print dialog; a blocked pop-up is reported and can
+  be allowed. Markdown export always works.
+- Not implemented: rich text, paragraph editing/reordering, duplicate/rename,
   accounts, cloud sync, backend key custody, or CI on a remote.
 
 ## Layout
@@ -108,15 +130,17 @@ supports listing. A test connection sends a tiny `ping`, not story content.
 app/src/
   domain.rs             story/settings types, ids, word counts, suggestion bounds
   store.rs              localStorage stories/settings/drafts/theme + serialization
-  ai.rs                 provider presets, chat/models, typed errors, timeout
-  prompt.rs             story-bible prompts, truncation, JSON extraction
+  ai.rs                 provider presets, chat/models/streaming, typed errors, timeout
+  prompt.rs             story-bible prompts, truncation, JSON + streaming extraction
   summary.rs            rolling-summary scheduling + request construction
+  export.rs             Markdown document + printable HTML for PDF export
   suggestion_engine.rs  offline template engine + keyword relevance
   views/
-    library.rs          responsive story cards + theme + creation/deletion
+    controls.rs         shared segmented control
+    library.rs          responsive story cards + theme + creation/deletion/exports
     setup.rs            story setup form
-    writer.rs           reading/composer + suggestion rail + drafts + shortcuts
-    settings.rs         provider/key/model config + test + request guards
+    writer.rs           reading/composer + streaming rail + drafts + options panel
+    settings.rs         provider/key/model config + status + writing/reading options
 app/style.css         semantic tokens, light/dark, motion, responsive layout
 ```
 
@@ -134,4 +158,7 @@ Run from `app/`.
 - `trunk build` and `trunk build --release`
 - real Chromium checks: create → write → suggest → accept → reload → persist; Ctrl+Enter;
   offline suggestions; autosave; theme; reduced motion; light/dark; desktop/mobile;
-  horizontal-overflow checks; console-error checks
+  horizontal-overflow checks; console-error checks; RTL paragraphs and composer; the
+  writer Options panel and persisted appearance; the model picker, cached lists, and
+  status indicator; Markdown download; print/PDF window; and SSE streaming plus reasoning
+  display against a mock OpenAI-compatible provider
