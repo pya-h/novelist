@@ -326,7 +326,9 @@ mod tests {
         let suggestions = generate_suggestions(&info, &paragraphs, 5);
         // Sci-fi template is included in candidates; verify genre branch is hit
         // by checking that suggestions reference the genre or characters.
-        let has_genre_ref = suggestions.iter().any(|s| s.contains("Science Fiction") || s.contains("science"));
+        let has_genre_ref = suggestions
+            .iter()
+            .any(|s| s.contains("Science Fiction") || s.contains("science"));
         let has_char_ref = suggestions.iter().any(|s| s.contains("Captain"));
         // At least some suggestions should reference the genre or characters
         assert!(
@@ -335,5 +337,4 @@ mod tests {
             suggestions
         );
     }
-
 }

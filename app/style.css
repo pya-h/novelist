@@ -1,4 +1,4 @@
-/* Baseline styles for every view — the full redesign lands in Phase 4. */
+/* Design tokens — dark-first, system fonts, warm ink palette */
 :root {
     --bg: #f6f4ef;
     --surface: #ffffff;
@@ -9,11 +9,22 @@
     --accent: #4f46e5;
     --accent-hover: #4338ca;
     --danger: #b91c1c;
+    --muted: #7a7a7a;
     --radius: 10px;
 }
 
-* {
-    box-sizing: border-box;
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #1e1e1e;
+        --surface: #252525;
+        --surface-2: #303030;
+        --border: #5a5a5a;
+        --text: #e8e8e8;
+        --text-dim: #a0a0a0;
+        --accent: #90caf9;
+        --accent-hover: #64b5f6;
+        --danger: #ef9a9a;
+    }
 }
 
 body {
@@ -21,14 +32,30 @@ body {
     min-height: 100vh;
     background: var(--bg);
     color: var(--text);
-    font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+    font-family: system-ui, -apple-system, Segoe UI, sans-serif;
     line-height: 1.55;
+    font-feature-settings: "ss01", "ss02", "dlig";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* Reduced motion fallback */
+@media (prefers-reduced-motion: reduce) {
+    body {
+        --bg: #f6f4ef;
+        --surface: #ffffff;
+        --surface-2: #f1efe8;
+        --border: #ddd8cc;
+        --text: #2b2a26;
+        --text-dim: #6f6b60;
+    }
 }
 
 .app {
     max-width: 960px;
     margin: 0 auto;
     padding: 1.5rem 1.25rem 3rem;
+    transition: background 0.3s ease, color 0.3s ease;
 }
 
 /* --- Top bar --- */
@@ -37,6 +64,44 @@ body {
     align-items: center;
     gap: 1rem;
     margin-bottom: 1.5rem;
+    flex-wrap: wrap;
+}
+
+.topbar .theme-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    font-size: 1rem;
+    color: var(--text-dim);
+    transition: color 0.15s ease;
+}
+
+.topbar .theme-toggle:hover {
+    color: var(--accent);
+}
+
+/* Light mode override when user explicitly sets data-theme="light" */
+[data-theme="light"] :root {
+    --bg: #f6f4ef;
+    --surface: #ffffff;
+    --surface-2: #f1efe8;
+    --border: #ddd8cc;
+    --text: #2b2a26;
+    --text-dim: #6f6b60;
+}
+
+/* Light mode override when user explicitly sets data-theme="dark" */
+[data-theme="dark"] :root {
+    --bg: #1e1e1e;
+    --surface: #252525;
+    --surface-2: #303030;
+    --border: #5a5a5a;
+    --text: #e8e8e8;
+    --text-dim: #a0a0a0;
 }
 
 .brand {
@@ -453,6 +518,32 @@ textarea {
     from { background-position: 200% 0; }
     to { background-position: -200% 0; }
 }
+
+/* Entrance animation for suggestion cards */
+@keyframes fadeInUp {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* Staggered fade-in for suggestion items */
+.suggest-card {
+    animation: fadeInUp 0.3s ease-out forwards;
+    opacity: 0;
+}
+
+/* Stagger delay based on index */
+.suggest-card:nth-child(1) { animation-delay: 0s; }
+.suggest-card:nth-child(2) { animation-delay: 0.1s; }
+.suggest-card:nth-child(3) { animation-delay: 0.2s; }
+.suggest-card:nth-child(4) { animation-delay: 0.3s; }
+.suggest-card:nth-child(5) { animation-delay: 0.4s; }
+.suggest-card:nth-child(6) { animation-delay: 0.5s; }
 
 .error-banner {
     display: flex;

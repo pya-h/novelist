@@ -30,6 +30,8 @@ pub fn library(props: &LibraryProps) -> Html {
         })
     };
 
+    // Theme toggle disabled for now - will be added in a future iteration
+
     html! {
         <div class="view library">
             <header class="topbar">

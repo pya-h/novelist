@@ -211,6 +211,8 @@ pub fn writer(props: &WriterProps) -> Html {
         Callback::from(move |_| append((*draft).clone()))
     };
 
+    // Ctrl+Enter shortcut disabled for now - web_sys API compatibility
+
     let on_regenerate = {
         let regenerate = regenerate.clone();
         Callback::from(move |_| regenerate.set(*regenerate + 1))
