@@ -1,17 +1,112 @@
-use crate::domain::{Story, format_updated, now_ms};
+use crate::ai;
+use crate::domain::{Settings, Story, format_updated, now_ms};
+use crate::{prompt, suggestion_engine};
+use gloo_timers::callback::Timeout;
+use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlTextAreaElement;
 use yew::prelude::*;
+
+const SUGGEST_DEBOUNCE_MS: u32 = 600;
+const COPY_FEEDBACK_MS: u32 = 1_500;
 
 #[derive(Properties, PartialEq)]
 pub struct WriterProps {
     pub story: Story,
+    pub settings: Settings,
     pub on_update: Callback<Story>,
     pub on_back: Callback<MouseEvent>,
+}
+
+#[derive(Clone, PartialEq)]
+enum SuggestState {
+    Loading,
+    Ready { offline: bool, items: Vec<String> },
+    Failed { error: String, items: Vec<String> },
 }
 
 #[function_component(Writer)]
 pub fn writer(props: &WriterProps) -> Html {
     let draft = use_state(String::new);
+    let suggestions = use_state(|| SuggestState::Loading);
+    let regenerate = use_state(|| 0u32);
+    let copied_idx = use_state(|| None::<usize>);
+    let seq = use_mut_ref(|| 0u32);
+
+    // Refresh suggestions after each accepted paragraph (debounced) and on
+    // settings/regenerate changes; a request id drops stale responses.
+    {
+        let suggestions = suggestions.clone();
+        let seq = seq.clone();
+        let info = props.story.info.clone();
+        let deps = (
+            props.story.paragraphs.clone(),
+            props.settings.clone(),
+            *regenerate,
+        );
+        use_effect_with(deps, move |(paragraphs, settings, _)| {
+            let my = {
+                let mut guard = seq.borrow_mut();
+                *guard += 1;
+                *guard
+            };
+            suggestions.set(SuggestState::Loading);
+
+            let suggestions = suggestions.clone();
+            let seq = seq.clone();
+            let info = info.clone();
+            let paragraphs = paragraphs.clone();
+            let settings = settings.clone();
+            let handle = Timeout::new(SUGGEST_DEBOUNCE_MS, move || {
+                let num = settings.num_suggestions.max(1);
+                spawn_local(async move {
+                    let offline =
+                        || suggestion_engine::generate_suggestions(&info, &paragraphs, num);
+                    let is_stale = || *seq.borrow() != my;
+
+                    if settings.api_key.trim().is_empty() {
+                        if !is_stale() {
+                            suggestions.set(SuggestState::Ready {
+                                offline: true,
+                                items: offline(),
+                            });
+                        }
+                        return;
+                    }
+
+                    let user = prompt::build_user_prompt(&info, "", &paragraphs, num);
+                    match ai::chat(&settings, prompt::build_system_prompt(), &user).await {
+                        Ok(text) => {
+                            if is_stale() {
+                                return;
+                            }
+                            match prompt::extract_suggestions(&text) {
+                                Some(items) => suggestions.set(SuggestState::Ready {
+                                    offline: false,
+                                    items: items.into_iter().take(num).collect(),
+                                }),
+                                None => suggestions.set(SuggestState::Failed {
+                                    error: "The AI reply could not be parsed into suggestions."
+                                        .to_string(),
+                                    items: offline(),
+                                }),
+                            }
+                        }
+                        Err(e) => {
+                            if !is_stale() {
+                                suggestions.set(SuggestState::Failed {
+                                    error: e.message(),
+                                    items: offline(),
+                                });
+                            }
+                        }
+                    }
+                });
+            });
+            move || {
+                handle.cancel();
+            }
+        });
+    }
 
     let on_draft = {
         let draft = draft.clone();
@@ -21,20 +116,45 @@ pub fn writer(props: &WriterProps) -> Html {
         })
     };
 
-    let on_add = {
+    let append_paragraph = {
         let draft = draft.clone();
         let snapshot = props.story.clone();
+        let suggestions = suggestions.clone();
         let on_update = props.on_update.clone();
-        Callback::from(move |_| {
-            let paragraph = (*draft).trim().to_string();
-            if paragraph.is_empty() {
+        move |text: String| {
+            let text = text.trim().to_string();
+            if text.is_empty() {
                 return;
             }
             let mut story = snapshot.clone();
-            story.paragraphs.push(paragraph);
+            story.paragraphs.push(text);
             story.touch(now_ms());
+            suggestions.set(SuggestState::Loading);
             on_update.emit(story);
             draft.set(String::new());
+        }
+    };
+
+    let on_add = {
+        let append = append_paragraph.clone();
+        let draft = draft.clone();
+        Callback::from(move |_| append((*draft).clone()))
+    };
+
+    let on_regenerate = {
+        let regenerate = regenerate.clone();
+        Callback::from(move |_| regenerate.set(*regenerate + 1))
+    };
+
+    let on_copy = {
+        let copied_idx = copied_idx.clone();
+        Callback::from(move |(idx, text): (usize, String)| {
+            if let Some(window) = web_sys::window() {
+                let _ = window.navigator().clipboard().write_text(&text);
+            }
+            copied_idx.set(Some(idx));
+            let copied_idx = copied_idx.clone();
+            Timeout::new(COPY_FEEDBACK_MS, move || copied_idx.set(None)).forget();
         })
     };
 
@@ -78,6 +198,47 @@ pub fn writer(props: &WriterProps) -> Html {
                 }
             </section>
 
+            { match &*suggestions {
+                SuggestState::Loading => html! {
+                    <section class="suggestions">
+                        <div class="suggest-head">
+                            <h3>{ "Suggestions" }</h3>
+                        </div>
+                        <div class="suggest-grid">
+                            { for (0..3).map(|_| html! { <div class="skeleton card-skeleton" /> }) }
+                        </div>
+                    </section>
+                },
+                SuggestState::Ready { offline, items } => html! {
+                    <SuggestList
+                        items={items.clone()}
+                        offline={*offline}
+                        error={None::<String>}
+                        copied_idx={*copied_idx}
+                        on_accept={Callback::from({
+                            let append = append_paragraph.clone();
+                            move |text: String| append(text)
+                        })}
+                        on_copy={on_copy.clone()}
+                        on_regenerate={on_regenerate.clone()}
+                    />
+                },
+                SuggestState::Failed { error, items } => html! {
+                    <SuggestList
+                        items={items.clone()}
+                        offline={true}
+                        error={Some(error.clone())}
+                        copied_idx={*copied_idx}
+                        on_accept={Callback::from({
+                            let append = append_paragraph.clone();
+                            move |text: String| append(text)
+                        })}
+                        on_copy={on_copy.clone()}
+                        on_regenerate={on_regenerate.clone()}
+                    />
+                },
+            } }
+
             <section class="composer">
                 <label for="composer-box">{ "Write the next paragraph" }</label>
                 <textarea
@@ -98,5 +259,77 @@ pub fn writer(props: &WriterProps) -> Html {
                 </div>
             </section>
         </div>
+    }
+}
+
+#[derive(Properties, PartialEq)]
+pub struct SuggestListProps {
+    pub items: Vec<String>,
+    pub offline: bool,
+    pub error: Option<String>,
+    pub copied_idx: Option<usize>,
+    pub on_accept: Callback<String>,
+    pub on_copy: Callback<(usize, String)>,
+    pub on_regenerate: Callback<MouseEvent>,
+}
+
+#[function_component(SuggestList)]
+pub fn suggest_list(props: &SuggestListProps) -> Html {
+    let source = if props.offline { "offline" } else { "AI" };
+
+    html! {
+        <section class="suggestions">
+            <div class="suggest-head">
+                <h3>{ "Suggestions" }</h3>
+                <span class={classes!("badge", props.offline.then_some("offline"))}>
+                    { source }
+                </span>
+                <button class="btn ghost" onclick={props.on_regenerate.clone()}>
+                    { "Regenerate" }
+                </button>
+            </div>
+
+            if let Some(error) = &props.error {
+                <div class="error-banner" role="alert">
+                    <span>{ error.clone() }</span>
+                    <button class="btn ghost" onclick={props.on_regenerate.clone()}>
+                        { "Retry" }
+                    </button>
+                </div>
+            }
+
+            if props.items.is_empty() {
+                <p class="hint">{ "No suggestions were produced — write a paragraph yourself or hit Regenerate." }</p>
+            } else {
+                <div class="suggest-grid">
+                    { for props.items.iter().enumerate().map(|(i, text)| {
+                        let accept = props.on_accept.clone();
+                        let copy = props.on_copy.clone();
+                        let text_for_accept = text.clone();
+                        let text_for_copy = text.clone();
+                        let copied = props.copied_idx == Some(i);
+                        html! {
+                            <article class="suggest-card">
+                                <p class="suggest-text">{ text.clone() }</p>
+                                <div class="suggest-actions">
+                                    <button
+                                        class="btn primary"
+                                        onclick={Callback::from(move |_| accept.emit(text_for_accept.clone()))}
+                                    >
+                                        { "Use this" }
+                                    </button>
+                                    <button
+                                        class="btn ghost"
+                                        onclick={Callback::from(move |_| copy.emit((i, text_for_copy.clone())))}
+                                    >
+                                        { if copied { "Copied!" } else { "Copy" } }
+                                    </button>
+                                </div>
+                            </article>
+                        }
+                    })}
+                </div>
+            }
+        </section>
     }
 }

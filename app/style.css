@@ -355,6 +355,143 @@ textarea {
     gap: 0.6rem;
 }
 
+/* --- Suggestions panel --- */
+.suggestions {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.25rem 1.5rem;
+    margin-bottom: 1.25rem;
+}
+
+.suggest-head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.9rem;
+}
+
+.suggest-head h3 {
+    margin: 0;
+    flex: 1;
+    font-size: 1.05rem;
+}
+
+.badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    background: var(--accent);
+    color: #fff;
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+}
+
+.badge.offline {
+    background: #a16207;
+}
+
+.suggest-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 0.9rem;
+}
+
+.suggest-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.9rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+}
+
+.suggest-text {
+    margin: 0;
+    font-family: Georgia, "Iowan Old Style", Palatino, serif;
+    font-size: 0.95rem;
+    flex: 1;
+}
+
+.suggest-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.suggest-actions .btn {
+    padding: 0.4rem 0.85rem;
+    font-size: 0.85rem;
+}
+
+.skeleton {
+    background: linear-gradient(90deg, var(--surface-2) 25%, var(--border) 50%, var(--surface-2) 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.2s infinite linear;
+    border-radius: var(--radius);
+}
+
+.card-skeleton {
+    height: 120px;
+}
+
+@keyframes shimmer {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+}
+
+.error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    background: #fdecec;
+    border: 1px solid #f3c6c6;
+    color: var(--danger);
+    border-radius: 8px;
+    padding: 0.6rem 0.9rem;
+    margin-bottom: 0.9rem;
+    font-size: 0.9rem;
+}
+
+.error-text {
+    color: var(--danger);
+    font-size: 0.85rem;
+    margin: 0.2rem 0 0;
+}
+
+.ok-text {
+    color: #15803d;
+    font-size: 0.9rem;
+}
+
+.hint {
+    color: var(--text-dim);
+    font-size: 0.8rem;
+    margin: 0.2rem 0 0;
+}
+
+.label-like {
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+.field.narrow input {
+    max-width: 8rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .skeleton {
+        animation: none;
+    }
+
+    .card,
+    .btn {
+        transition: none;
+    }
+}
+
 @media (max-width: 640px) {
     .app {
         padding: 1rem 0.75rem 2rem;

@@ -1,13 +1,16 @@
 // Host builds exist only for checks and IDE support; the real binary is wasm.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+mod ai;
 mod domain;
+mod prompt;
 mod store;
+mod suggestion_engine;
 mod views;
 
-use domain::{Story, StoryInfo, now_ms};
+use domain::{Settings, Story, StoryInfo, now_ms};
 use std::cmp::Ordering;
-use views::{library::Library, setup::Setup, writer::Writer};
+use views::{library::Library, settings::SettingsView, setup::Setup, writer::Writer};
 use yew::prelude::*;
 
 const AUTOSAVE_DEBOUNCE_MS: u32 = 800;
@@ -16,11 +19,13 @@ enum View {
     Library,
     Setup,
     Writer(String),
+    Settings,
 }
 
 #[function_component(App)]
 fn app() -> Html {
     let stories = use_state(store::load_stories);
+    let settings = use_state(store::load_settings);
     let view = use_state(|| View::Library);
 
     // Debounced autosave: the last write wins, and unmount cancels the timer.
@@ -104,14 +109,46 @@ fn app() -> Html {
         Callback::from(move |_: MouseEvent| view.set(View::Library))
     };
 
+    let on_open_settings = {
+        let view = view.clone();
+        Callback::from(move |_: MouseEvent| view.set(View::Settings))
+    };
+
+    let on_save_settings = {
+        let settings = settings.clone();
+        let view = view.clone();
+        Callback::from(move |updated: Settings| {
+            store::save_settings(&updated);
+            settings.set(updated);
+            view.set(View::Library);
+        })
+    };
+
+    let on_cancel_settings = {
+        let view = view.clone();
+        Callback::from(move |_: MouseEvent| view.set(View::Library))
+    };
+
     html! {
         <div class="app">
             { match (&*view, writer_story) {
                 (View::Setup, _) => html! {
                     <Setup on_create={on_create} on_cancel={on_cancel_setup} />
                 },
+                (View::Settings, _) => html! {
+                    <SettingsView
+                        settings={(*settings).clone()}
+                        on_save={on_save_settings}
+                        on_cancel={on_cancel_settings}
+                    />
+                },
                 (View::Writer(_), Some(story)) => html! {
-                    <Writer story={story} on_update={on_update} on_back={on_back} />
+                    <Writer
+                        story={story}
+                        settings={(*settings).clone()}
+                        on_update={on_update}
+                        on_back={on_back}
+                    />
                 },
                 _ => html! {
                     <Library
@@ -119,6 +156,7 @@ fn app() -> Html {
                         on_open={on_open}
                         on_delete={on_delete}
                         on_new={on_new}
+                        on_settings={on_open_settings}
                     />
                 },
             } }

@@ -42,9 +42,7 @@ pub fn save_stories(stories: &[Story]) {
     }
 }
 
-// Wired up when the Settings UI lands in Phase 2.
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
 pub fn load_settings() -> Settings {
     decode_settings(
         storage()
@@ -53,9 +51,7 @@ pub fn load_settings() -> Settings {
     )
 }
 
-// Wired up when the Settings UI lands in Phase 2.
 #[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
 pub fn save_settings(settings: &Settings) {
     if let Some(storage) = storage() {
         let _ = storage.set_item(SETTINGS_KEY, &encode_settings(settings));

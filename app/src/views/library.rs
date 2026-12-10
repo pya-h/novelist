@@ -7,6 +7,7 @@ pub struct LibraryProps {
     pub on_open: Callback<String>,
     pub on_delete: Callback<String>,
     pub on_new: Callback<MouseEvent>,
+    pub on_settings: Callback<MouseEvent>,
 }
 
 #[function_component(Library)]
@@ -17,6 +18,9 @@ pub fn library(props: &LibraryProps) -> Html {
         <div class="view library">
             <header class="topbar">
                 <h1 class="brand">{ "Novelist" }</h1>
+                <button class="btn ghost" onclick={props.on_settings.clone()}>
+                    { "Settings" }
+                </button>
                 <button class="btn primary" onclick={props.on_new.clone()}>
                     { "New story" }
                 </button>

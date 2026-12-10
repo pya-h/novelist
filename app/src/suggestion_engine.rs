@@ -1,145 +1,266 @@
-use crate::story_form::StoryInfo;
-use std::collections::HashSet;
+use crate::domain::StoryInfo;
+use std::collections::{HashMap, HashSet};
 
-/// Generates smart, context-aware paragraph suggestions for the story.
-pub fn generate_suggestions(
-    story_info: &StoryInfo,
-    paragraphs: &[String],
-    num: usize,
-) -> Vec<String> {
-    let mut suggestions = Vec::new();
-    let genre = story_info.genre.trim().to_lowercase();
-    let characters: Vec<&str> = story_info
+/// Offline template engine: generates context-aware paragraph candidates, then
+/// dedupes them and ranks by how well they match the story's own keywords.
+pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize) -> Vec<String> {
+    if num == 0 {
+        return Vec::new();
+    }
+
+    let genre = info.genre.trim().to_lowercase();
+    let characters: Vec<&str> = info
         .characters
-        .split(',')
+        .iter()
+        .map(String::as_str)
         .map(str::trim)
         .filter(|c| !c.is_empty())
         .collect();
     let last_paragraph = paragraphs.last().map(String::as_str).unwrap_or("");
 
-    // --- Lightweight NLP helpers ---
-    fn extract_keywords(text: &str) -> HashSet<String> {
-        let stopwords = [
-            "the", "a", "an", "and", "or", "but", "was", "is", "in", "on", "at", "by", "for", "of",
-            "to", "with", "as", "from", "that", "this", "it", "be", "so", "if", "then", "not",
-            "he", "she", "they", "we", "you", "i",
-        ];
-        text.split(|c: char| !c.is_alphanumeric())
-            .map(|w| w.to_lowercase())
-            .filter(|w| w.len() > 2 && !stopwords.contains(&w.as_str()))
-            .collect()
-    }
-
-    fn is_question(text: &str) -> bool {
-        text.trim().ends_with('?')
-    }
-
-    fn is_exclamation(text: &str) -> bool {
-        text.trim().ends_with('!')
-    }
+    let mut candidates: Vec<String> = Vec::new();
 
     // --- Genre-based templates ---
     if genre.contains("mystery") {
         if let Some(name) = characters.first() {
-            suggestions.push(format!(
+            candidates.push(format!(
                 "{name} found a mysterious clue hidden in the room."
             ));
         }
-        suggestions.push("A shadow moved silently in the darkness, unseen by anyone.".to_string());
-        suggestions
+        candidates.push("A shadow moved silently in the darkness, unseen by anyone.".to_string());
+        candidates
             .push("The detective pondered the evidence, searching for a missing link.".to_string());
     } else if genre.contains("fantasy") {
         if let Some(name) = characters.first() {
-            suggestions.push(format!(
+            candidates.push(format!(
                 "{name} felt a surge of magic in the air, signaling a new adventure."
             ));
         }
-        suggestions.push(
+        candidates.push(
             "A dragon's roar echoed in the distance, shaking the ground beneath their feet."
                 .to_string(),
         );
-        suggestions
+        candidates
             .push("The ancient forest whispered secrets only the brave could hear.".to_string());
     } else if genre.contains("romance") {
         if let Some(name) = characters.first() {
-            suggestions.push(format!(
+            candidates.push(format!(
                 "{name}'s heart raced as they caught a glimpse of their secret crush."
             ));
         }
-        suggestions.push(
+        candidates.push(
             "A gentle breeze carried the scent of blooming flowers, setting the mood.".to_string(),
         );
-        suggestions
+        candidates
             .push("Their hands brushed for a moment, sending sparks between them.".to_string());
-    } else {
-        // General templates
+    } else if genre.contains("science") || genre.contains("sci-fi") {
         if let Some(name) = characters.first() {
-            suggestions.push(format!(
+            candidates.push(format!(
+                "{name} checked the instruments again — the reading could not be right."
+            ));
+        }
+        candidates.push(
+            "The machine hummed to life, filling the cabin with pale blue light.".to_string(),
+        );
+        candidates.push(
+            "Outside the viewport, the stars had moved while nobody was watching.".to_string(),
+        );
+    } else {
+        if let Some(name) = characters.first() {
+            candidates.push(format!(
                 "{name} made a decision that would change everything."
             ));
         }
-        suggestions
-            .push("The day took an unexpected turn, leaving everyone surprised.".to_string());
-        suggestions
+        candidates.push("The day took an unexpected turn, leaving everyone surprised.".to_string());
+        candidates
             .push("A new challenge appeared on the horizon, testing their resolve.".to_string());
     }
 
-    // --- Character-based dynamic suggestions ---
+    // --- Character-based suggestions ---
     for name in &characters {
-        suggestions.push(format!("{name} spoke up, breaking the silence."));
-        suggestions.push(format!(
+        candidates.push(format!("{name} spoke up, breaking the silence."));
+        candidates.push(format!(
             "{name} remembered something important from the past."
         ));
     }
 
-    // --- Last paragraph context (NLP) ---
+    // --- Last paragraph context ---
     let keywords = extract_keywords(last_paragraph);
     if is_question(last_paragraph) {
-        suggestions.push("The answer was not what anyone expected.".to_string());
-        suggestions
-            .push("A tense silence followed, as everyone waited for a response.".to_string());
+        candidates.push("The answer was not what anyone expected.".to_string());
+        candidates.push("A tense silence followed, as everyone waited for a response.".to_string());
     } else if is_exclamation(last_paragraph) {
-        suggestions.push("The sudden outburst left everyone stunned.".to_string());
+        candidates.push("The sudden outburst left everyone stunned.".to_string());
     }
-    if keywords.contains("night") {
-        suggestions.push("Stars twinkled above, watching over the unfolding events.".to_string());
-    }
-    if keywords.contains("suddenly") {
-        suggestions.push("Without warning, everything changed in an instant.".to_string());
-    }
-    if keywords.contains("door") {
-        suggestions.push("The door creaked open, revealing something unexpected.".to_string());
-    }
-    if keywords.contains("forest") {
-        suggestions.push("The forest seemed to whisper secrets to those who listened.".to_string());
-    }
-    if keywords.contains("love") {
-        suggestions.push("A feeling of love filled the air, changing the mood.".to_string());
+    for (word, line) in [
+        (
+            "night",
+            "Stars twinkled above, watching over the unfolding events.",
+        ),
+        (
+            "suddenly",
+            "Without warning, everything changed in an instant.",
+        ),
+        (
+            "door",
+            "The door creaked open, revealing something unexpected.",
+        ),
+        (
+            "forest",
+            "The forest seemed to whisper secrets to those who listened.",
+        ),
+        (
+            "love",
+            "A feeling of love filled the air, changing the mood.",
+        ),
+    ] {
+        if keywords.contains(word) {
+            candidates.push(line.to_string());
+        }
     }
 
     // --- Story progression ---
     if paragraphs.len() > 3 {
-        suggestions
+        candidates
             .push("The story reached a turning point, and nothing would be the same.".to_string());
     }
     if paragraphs.len() > 7 {
-        suggestions
+        candidates
             .push("As the end drew near, the characters reflected on their journey.".to_string());
     }
 
-    // --- Synthesize new suggestions from context ---
+    // --- Synthesize from the story's own vocabulary ---
     if !keywords.is_empty() && !characters.is_empty() {
         for name in &characters {
             for kw in &keywords {
-                suggestions.push(format!(
+                candidates.push(format!(
                     "{name} thought about {kw} and what it meant for their quest."
                 ));
             }
         }
     }
 
-    // --- Remove duplicates and limit ---
-    suggestions.sort();
-    suggestions.dedup();
-    suggestions.into_iter().take(num).collect()
+    // --- Universal fallbacks so there is always something to offer ---
+    candidates.push("The moment hung in the air, heavy with what came next.".to_string());
+    candidates.push("Nobody knew it yet, but everything was about to change.".to_string());
+    candidates.push("A quiet decision set the next events in motion.".to_string());
+
+    // --- Dedupe, rank by relevance to the story context, limit ---
+    // The last paragraph outweighs the premise: that is what the next
+    // paragraph has to continue from.
+    let mut context: HashMap<String, u32> = HashMap::new();
+    for keyword in &keywords {
+        *context.entry(keyword.clone()).or_insert(0) += 2;
+    }
+    for keyword in extract_keywords(&info.premise) {
+        context.entry(keyword).or_insert(1);
+    }
+    let mut unique: Vec<String> = Vec::new();
+    for candidate in candidates {
+        if !unique.contains(&candidate) {
+            unique.push(candidate);
+        }
+    }
+    unique.sort_by_key(|candidate| std::cmp::Reverse(relevance(candidate, &context)));
+    unique.into_iter().take(num).collect()
+}
+
+fn extract_keywords(text: &str) -> HashSet<String> {
+    let stopwords = [
+        "the", "a", "an", "and", "or", "but", "was", "is", "in", "on", "at", "by", "for", "of",
+        "to", "with", "as", "from", "that", "this", "it", "be", "so", "if", "then", "not", "he",
+        "she", "they", "we", "you", "i",
+    ];
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(|w| w.to_lowercase())
+        .filter(|w| w.len() > 2 && !stopwords.contains(&w.as_str()))
+        .collect()
+}
+
+fn relevance(candidate: &str, context: &HashMap<String, u32>) -> u32 {
+    candidate
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|w| w.to_lowercase())
+        .filter(|w| w.len() > 3)
+        .map(|w| context.get(&w).copied().unwrap_or(0))
+        .sum()
+}
+
+fn is_question(text: &str) -> bool {
+    text.trim().ends_with('?')
+}
+
+fn is_exclamation(text: &str) -> bool {
+    text.trim().ends_with('!')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info() -> StoryInfo {
+        StoryInfo {
+            title: "The Locked Room".to_string(),
+            genre: "Mystery".to_string(),
+            premise: "A detective investigates a sealed room.".to_string(),
+            characters: vec!["Mara".to_string(), "Ives".to_string()],
+            tone: "Dark".to_string(),
+        }
+    }
+
+    #[test]
+    fn returns_exactly_the_requested_count() {
+        let suggestions = generate_suggestions(&info(), &[], 3);
+        assert_eq!(suggestions.len(), 3);
+        assert_eq!(generate_suggestions(&info(), &[], 0).len(), 0);
+    }
+
+    #[test]
+    fn never_returns_duplicates() {
+        let suggestions = generate_suggestions(&info(), &[], 50);
+        let unique: HashSet<&String> = suggestions.iter().collect();
+        assert_eq!(unique.len(), suggestions.len());
+    }
+
+    #[test]
+    fn uses_the_character_list() {
+        let suggestions = generate_suggestions(&info(), &[], 20);
+        assert!(suggestions.iter().any(|s| s.contains("Mara")));
+        assert!(suggestions.iter().any(|s| s.contains("Ives")));
+    }
+
+    #[test]
+    fn ranks_keyword_matching_lines_first() {
+        let paragraphs = vec!["The lantern flickered in the stairwell.".to_string()];
+        let suggestions = generate_suggestions(&info(), &paragraphs, 3);
+        // The story's own vocabulary must outrank the generic templates.
+        assert!(
+            suggestions[0].contains("thought about"),
+            "expected a keyword-matched line first, got: {}",
+            suggestions[0]
+        );
+        assert!(suggestions.iter().any(|s| s.contains("lantern")));
+    }
+
+    #[test]
+    fn handles_empty_story_and_empty_characters() {
+        let plain = StoryInfo::default();
+        let suggestions = generate_suggestions(&plain, &[], 3);
+        assert_eq!(suggestions.len(), 3);
+        assert!(suggestions.iter().all(|s| !s.trim().is_empty()));
+    }
+
+    #[test]
+    fn dedupes_before_ranking() {
+        // Two characters over the same keyword produce identical synthesis lines
+        // only if names match; different names must both survive.
+        let info = StoryInfo {
+            characters: vec!["Mara".to_string()],
+            ..info()
+        };
+        let paragraphs = vec!["The lantern flickered.".to_string()];
+        let suggestions = generate_suggestions(&info, &paragraphs, 10);
+        let unique: HashSet<&String> = suggestions.iter().collect();
+        assert_eq!(unique.len(), suggestions.len());
+    }
 }
