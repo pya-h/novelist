@@ -149,6 +149,17 @@ mod tests {
     }
 
     #[test]
+    fn failed_refresh_retries_every_four_without_losing_the_last_summary() {
+        let old_summary = "Old summary.";
+        assert!(summary_due(old_summary, 4, &paragraphs(8), 16_000));
+
+        // the caller records a failed attempt at paragraph 8 but leaves `summary` untouched
+        assert!(!summary_due(old_summary, 8, &paragraphs(9), 16_000));
+        assert!(!summary_due(old_summary, 8, &paragraphs(11), 16_000));
+        assert!(summary_due(old_summary, 8, &paragraphs(12), 16_000));
+    }
+
+    #[test]
     fn summary_due_with_summary_at_zero_refreshes_every_four() {
         // When a summary text exists but no attempt was recorded (summary_at = 0),
         // it should refresh after every 4 paragraphs.

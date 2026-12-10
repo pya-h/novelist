@@ -46,10 +46,10 @@ pub fn setup(props: &SetupProps) -> Html {
         })
     };
     let on_new_character = input_callback(&new_character);
-    let on_add_character = {
+    let add_character = {
         let characters = characters.clone();
         let new_character = new_character.clone();
-        Callback::from(move |_| {
+        Callback::from(move |_: ()| {
             let name = (*new_character).trim().to_string();
             if name.is_empty() {
                 return;
@@ -60,6 +60,16 @@ pub fn setup(props: &SetupProps) -> Html {
                 characters.set(list);
             }
             new_character.set(String::new());
+        })
+    };
+    let on_add_character = add_character.reform(|_: MouseEvent| ());
+    let on_character_keydown = {
+        let add_character = add_character.clone();
+        Callback::from(move |e: KeyboardEvent| {
+            if e.key() == "Enter" {
+                e.prevent_default();
+                add_character.emit(());
+            }
         })
     };
     let on_remove_character = {
@@ -152,6 +162,7 @@ pub fn setup(props: &SetupProps) -> Html {
                             placeholder="Add a character name"
                             value={(*new_character).clone()}
                             oninput={on_new_character}
+                            onkeydown={on_character_keydown}
                         />
                         <button
                             type="button"

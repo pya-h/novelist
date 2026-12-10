@@ -2,7 +2,8 @@ use crate::ai;
 use crate::domain::{Settings, Story, clamp_suggestions, format_updated, now_ms};
 use crate::{prompt, store, suggestion_engine, summary};
 use gloo_timers::callback::Timeout;
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen::JsValue;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::HtmlTextAreaElement;
 use yew::prelude::*;
 
@@ -24,12 +25,36 @@ enum SuggestState {
     Failed { error: String, items: Vec<String> },
 }
 
+async fn copy_text(text: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let navigator = window.navigator();
+    let Ok(clipboard) = js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("clipboard"))
+    else {
+        return false;
+    };
+    if !clipboard.is_truthy() {
+        return false;
+    }
+    let Ok(write_text) = js_sys::Reflect::get(&clipboard, &JsValue::from_str("writeText")) else {
+        return false;
+    };
+    if !write_text.is_function() {
+        return false;
+    }
+    JsFuture::from(navigator.clipboard().write_text(text))
+        .await
+        .is_ok()
+}
+
 #[function_component(Writer)]
 pub fn writer(props: &WriterProps) -> Html {
     let draft = use_state(|| store::load_draft(&props.story.id));
     let suggestions = use_state(|| SuggestState::Loading);
     let regenerate = use_state(|| 0u32);
     let copied_idx = use_state(|| None::<usize>);
+    let copy_failed_idx = use_state(|| None::<usize>);
     let summary_notice = use_state(|| None::<String>);
     let seq = use_mut_ref(|| 0u32);
 
@@ -105,13 +130,9 @@ pub fn writer(props: &WriterProps) -> Html {
                                 if *summary_seq.borrow() != my {
                                     return;
                                 }
-                                // Keep the previous summary and record the
-                                // attempt, so a flaky provider is retried only
-                                // after the next few paragraphs.
-                                // Note: we do NOT update summary_at here, so the
-                                // next summary_due check can correctly decide when
-                                // to retry (see summary_due logic).
-                                let updated = summary_story.clone();
+                                // keep the old summary, but pace retries by paragraphs
+                                let mut updated = summary_story.clone();
+                                updated.summary_at = summary_paragraphs.len();
                                 summary_update.emit(updated);
                                 summary_notice.set(Some(
                                     "Story summary refresh failed — keeping the previous summary."
@@ -211,7 +232,16 @@ pub fn writer(props: &WriterProps) -> Html {
         Callback::from(move |_| append((*draft).clone()))
     };
 
-    // Ctrl+Enter shortcut disabled for now - web_sys API compatibility
+    let on_keydown = {
+        let append = append_paragraph.clone();
+        let draft = draft.clone();
+        Callback::from(move |e: KeyboardEvent| {
+            if e.key() == "Enter" && (e.ctrl_key() || e.meta_key()) {
+                e.prevent_default();
+                append((*draft).clone());
+            }
+        })
+    };
 
     let on_regenerate = {
         let regenerate = regenerate.clone();
@@ -220,19 +250,28 @@ pub fn writer(props: &WriterProps) -> Html {
 
     let on_copy = {
         let copied_idx = copied_idx.clone();
+        let copy_failed_idx = copy_failed_idx.clone();
         Callback::from(move |(idx, text): (usize, String)| {
-            if let Some(window) = web_sys::window() {
-                let _ = window.navigator().clipboard().write_text(&text);
-            }
-            copied_idx.set(Some(idx));
             let copied_idx = copied_idx.clone();
-            Timeout::new(COPY_FEEDBACK_MS, move || {
-                // a second copy must not have its feedback cleared by the first timer
-                if *copied_idx == Some(idx) {
-                    copied_idx.set(None);
-                }
-            })
-            .forget();
+            let copy_failed_idx = copy_failed_idx.clone();
+            spawn_local(async move {
+                let succeeded = copy_text(&text).await;
+                copied_idx.set(if succeeded { Some(idx) } else { None });
+                copy_failed_idx.set(if succeeded { None } else { Some(idx) });
+
+                let copied_idx = copied_idx.clone();
+                let copy_failed_idx = copy_failed_idx.clone();
+                Timeout::new(COPY_FEEDBACK_MS, move || {
+                    // a second copy must not have its feedback cleared by the first timer
+                    if *copied_idx == Some(idx) {
+                        copied_idx.set(None);
+                    }
+                    if *copy_failed_idx == Some(idx) {
+                        copy_failed_idx.set(None);
+                    }
+                })
+                .forget();
+            });
         })
     };
 
@@ -298,6 +337,7 @@ pub fn writer(props: &WriterProps) -> Html {
                         offline={*offline}
                         error={None::<String>}
                         copied_idx={*copied_idx}
+                        copy_failed_idx={*copy_failed_idx}
                         on_accept={Callback::from({
                             let append = append_paragraph.clone();
                             move |text: String| append(text)
@@ -312,6 +352,7 @@ pub fn writer(props: &WriterProps) -> Html {
                         offline={true}
                         error={Some(error.clone())}
                         copied_idx={*copied_idx}
+                        copy_failed_idx={*copy_failed_idx}
                         on_accept={Callback::from({
                             let append = append_paragraph.clone();
                             move |text: String| append(text)
@@ -330,6 +371,7 @@ pub fn writer(props: &WriterProps) -> Html {
                     placeholder="Continue the story…"
                     value={(*draft).clone()}
                     oninput={on_draft}
+                    onkeydown={on_keydown}
                 />
                 <div class="form-actions">
                     <button
@@ -351,6 +393,7 @@ pub struct SuggestListProps {
     pub offline: bool,
     pub error: Option<String>,
     pub copied_idx: Option<usize>,
+    pub copy_failed_idx: Option<usize>,
     pub on_accept: Callback<String>,
     pub on_copy: Callback<(usize, String)>,
     pub on_regenerate: Callback<MouseEvent>,
@@ -391,6 +434,7 @@ pub fn suggest_list(props: &SuggestListProps) -> Html {
                         let text_for_accept = text.clone();
                         let text_for_copy = text.clone();
                         let copied = props.copied_idx == Some(i);
+                        let copy_failed = props.copy_failed_idx == Some(i);
                         html! {
                             <article class="suggest-card">
                                 <p class="suggest-text">{ text.clone() }</p>
@@ -405,7 +449,7 @@ pub fn suggest_list(props: &SuggestListProps) -> Html {
                                         class="btn ghost"
                                         onclick={Callback::from(move |_| copy.emit((i, text_for_copy.clone())))}
                                     >
-                                        { if copied { "Copied!" } else { "Copy" } }
+                                        { if copied { "Copied!" } else if copy_failed { "Copy failed" } else { "Copy" } }
                                     </button>
                                 </div>
                             </article>

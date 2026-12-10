@@ -20,4 +20,5 @@ web-sys = { version = "0.3", features = [
     "Window",
     "Navigator",
     "Clipboard",
+    "KeyboardEvent",
 ] }

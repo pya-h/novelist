@@ -37,10 +37,7 @@ fn app() -> Html {
         use_effect_with((*stories).clone(), move |stories| {
             let snapshot = stories.clone();
             let handle = gloo_timers::callback::Timeout::new(AUTOSAVE_DEBOUNCE_MS, move || {
-                web_sys::console::log_1(
-                    &format!("[dbg] autosave timeout len={}", snapshot.len()).into(),
-                );
-                store::save_stories(&snapshot);
+                let _ = store::save_stories(&snapshot);
             });
             move || {
                 handle.cancel();
@@ -54,10 +51,8 @@ fn app() -> Html {
         use_effect_with((), move |_| {
             let stories = stories.clone();
             let flush = Closure::<dyn FnMut()>::new(move || {
-                web_sys::console::log_1(
-                    &format!("[dbg] pagehide flush len={}", stories.len()).into(),
-                );
-                store::save_stories(&stories);
+                let snapshot = (*stories).clone();
+                let _ = store::save_stories(&snapshot);
             });
             if let Some(window) = web_sys::window() {
                 window.set_onpagehide(Some(flush.as_ref().unchecked_ref()));

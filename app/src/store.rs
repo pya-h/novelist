@@ -3,8 +3,8 @@ use crate::domain::{Settings, Story};
 pub const STORIES_KEY: &str = "novelist:stories";
 pub const SETTINGS_KEY: &str = "novelist:settings";
 
-pub fn encode_stories(stories: &[Story]) -> String {
-    serde_json::to_string(stories).unwrap_or_else(|_| "[]".to_string())
+pub fn encode_stories(stories: &[Story]) -> Result<String, serde_json::Error> {
+    serde_json::to_string(stories)
 }
 
 /// Tolerates missing or corrupt data: a broken payload degrades to an empty
@@ -36,20 +36,24 @@ fn storage() -> Option<web_sys::Storage> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn load_stories() -> Vec<Story> {
-    let loaded = storage()
+    storage()
         .and_then(|s| s.get_item(STORIES_KEY).ok().flatten())
         .map(|raw| decode_stories(&raw))
-        .unwrap_or_default();
-    web_sys::console::log_1(&format!("[dbg] load_stories len={}", loaded.len()).into());
-    loaded
+        .unwrap_or_default()
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_stories(stories: &[Story]) {
-    web_sys::console::log_1(&format!("[dbg] save_stories len={}", stories.len()).into());
-    if let Some(storage) = storage() {
-        let _ = storage.set_item(STORIES_KEY, &encode_stories(stories));
-    }
+pub fn save_stories(stories: &[Story]) -> Result<(), String> {
+    let payload = encode_stories(stories).map_err(|e| e.to_string())?;
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    storage
+        .set_item(STORIES_KEY, &payload)
+        .map_err(|e| e.message())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_stories(_stories: &[Story]) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -72,9 +76,6 @@ pub fn save_settings(settings: &Settings) {
 pub fn load_stories() -> Vec<Story> {
     Vec::new()
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn save_stories(_stories: &[Story]) {}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_settings() -> Settings {
@@ -140,7 +141,7 @@ mod tests {
     #[test]
     fn stories_roundtrip() {
         let stories = sample_stories();
-        let encoded = encode_stories(&stories);
+        let encoded = encode_stories(&stories).expect("serialize");
         assert_eq!(decode_stories(&encoded), stories);
     }
 

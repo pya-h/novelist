@@ -16,7 +16,7 @@ pub struct Story {
     pub info: StoryInfo,
     pub paragraphs: Vec<String>,
     pub summary: String,
-    /// Paragraph count at the last summary refresh; `0` before any refresh.
+    /// Paragraph count at the last summary refresh attempt; `0` before any attempt.
     #[serde(default)]
     pub summary_at: usize,
     pub created_at: f64,

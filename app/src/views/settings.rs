@@ -31,6 +31,8 @@ pub fn settings_view(props: &SettingsProps) -> Html {
     let models_loading = use_state(|| false);
     let models_error = use_state(|| None::<String>);
     let test_state = use_state(|| TestState::Idle);
+    let models_seq = use_mut_ref(|| 0u32);
+    let test_seq = use_mut_ref(|| 0u32);
 
     let text_input = |state: &UseStateHandle<String>| {
         let state = state.clone();
@@ -40,13 +42,24 @@ pub fn settings_view(props: &SettingsProps) -> Html {
         })
     };
 
+    let reset_test = {
+        let test_state = test_state.clone();
+        let test_seq = test_seq.clone();
+        Callback::from(move |_: ()| {
+            *test_seq.borrow_mut() += 1;
+            test_state.set(TestState::Idle);
+        })
+    };
+
     let on_preset = {
         let preset = preset.clone();
         let base_url = base_url.clone();
         let model = model.clone();
         let models = models.clone();
+        let models_loading = models_loading.clone();
         let models_error = models_error.clone();
-        let test_state = test_state.clone();
+        let models_seq = models_seq.clone();
+        let reset_test = reset_test.clone();
         Callback::from(move |e: web_sys::Event| {
             let select: HtmlSelectElement = e.target_unchecked_into();
             let value = select.value();
@@ -54,10 +67,50 @@ pub fn settings_view(props: &SettingsProps) -> Html {
             preset.set(value);
             base_url.set(chosen.base_url.to_string());
             model.set(chosen.default_model.to_string());
-            // the fetched list and the last test belonged to the previous provider
+            // results from the previous provider must not repopulate this one
+            *models_seq.borrow_mut() += 1;
             models.set(Vec::new());
+            models_loading.set(false);
             models_error.set(None);
-            test_state.set(TestState::Idle);
+            reset_test.emit(());
+        })
+    };
+
+    let on_base_url = {
+        let base_url = base_url.clone();
+        let models = models.clone();
+        let models_loading = models_loading.clone();
+        let models_error = models_error.clone();
+        let models_seq = models_seq.clone();
+        let reset_test = reset_test.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: HtmlInputElement = e.target_unchecked_into();
+            base_url.set(input.value());
+            *models_seq.borrow_mut() += 1;
+            models.set(Vec::new());
+            models_loading.set(false);
+            models_error.set(None);
+            reset_test.emit(());
+        })
+    };
+
+    let on_api_key = {
+        let api_key = api_key.clone();
+        let reset_test = reset_test.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: HtmlInputElement = e.target_unchecked_into();
+            api_key.set(input.value());
+            reset_test.emit(());
+        })
+    };
+
+    let on_model = {
+        let model = model.clone();
+        let reset_test = reset_test.clone();
+        Callback::from(move |e: InputEvent| {
+            let input: HtmlInputElement = e.target_unchecked_into();
+            model.set(input.value());
+            reset_test.emit(());
         })
     };
 
@@ -73,9 +126,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                 base_url: (*base_url).trim().to_string(),
                 api_key: (*api_key).trim().to_string(),
                 model: (*model).trim().to_string(),
-                num_suggestions: (*num_suggestions)
-                    .parse()
-                    .unwrap_or_else(|_| Settings::default().num_suggestions),
+                num_suggestions: parse_num_suggestions(&num_suggestions),
             }
             .sanitized()
         }
@@ -85,35 +136,70 @@ pub fn settings_view(props: &SettingsProps) -> Html {
         let models = models.clone();
         let models_loading = models_loading.clone();
         let models_error = models_error.clone();
+        let models_seq = models_seq.clone();
         let snapshot = snapshot.clone();
         Callback::from(move |_| {
             models_error.set(None);
             models_loading.set(true);
+            let my = {
+                let mut seq = models_seq.borrow_mut();
+                *seq += 1;
+                *seq
+            };
             let models = models.clone();
             let models_loading = models_loading.clone();
             let models_error = models_error.clone();
+            let models_seq = models_seq.clone();
             let settings = snapshot();
             spawn_local(async move {
-                match ai::fetch_models(&settings).await {
-                    Ok(list) => models.set(list),
-                    Err(e) => models_error.set(Some(e.message())),
+                if *models_seq.borrow() != my {
+                    return;
                 }
-                models_loading.set(false);
+                match ai::fetch_models(&settings).await {
+                    Ok(list) => {
+                        if *models_seq.borrow() == my {
+                            models.set(list);
+                        }
+                    }
+                    Err(e) => {
+                        if *models_seq.borrow() == my {
+                            models_error.set(Some(e.message()));
+                        }
+                    }
+                }
+                if *models_seq.borrow() == my {
+                    models_loading.set(false);
+                }
             });
         })
     };
 
     let on_test = {
         let test_state = test_state.clone();
+        let test_seq = test_seq.clone();
         let snapshot = snapshot.clone();
         Callback::from(move |_| {
             test_state.set(TestState::Testing);
+            let my = {
+                let mut seq = test_seq.borrow_mut();
+                *seq += 1;
+                *seq
+            };
             let test_state = test_state.clone();
+            let test_seq = test_seq.clone();
             let settings = snapshot();
             spawn_local(async move {
                 match ai::chat(&settings, "Reply with the single word: ok", "ping").await {
-                    Ok(_) => test_state.set(TestState::Passed),
-                    Err(e) => test_state.set(TestState::Failed(e.message())),
+                    Ok(_) => {
+                        if *test_seq.borrow() == my {
+                            test_state.set(TestState::Passed);
+                        }
+                    }
+                    Err(e) => {
+                        if *test_seq.borrow() == my {
+                            test_state.set(TestState::Failed(e.message()));
+                        }
+                    }
                 }
             });
         })
@@ -157,7 +243,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                         id="settings-url"
                         placeholder="https://api.example.com/v1"
                         value={(*base_url).clone()}
-                        oninput={text_input(&base_url)}
+                        oninput={on_base_url}
                     />
                 </div>
 
@@ -169,7 +255,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                         autocomplete="off"
                         placeholder="stored only in this browser"
                         value={(*api_key).clone()}
-                        oninput={text_input(&api_key)}
+                        oninput={on_api_key}
                     />
                     <small class="hint">
                         { "The key never leaves this browser except to call the provider you configured." }
@@ -184,7 +270,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                             list="model-options"
                             placeholder="model id"
                             value={(*model).clone()}
-                            oninput={text_input(&model)}
+                            oninput={on_model}
                         />
                         <button
                             type="button"
@@ -245,5 +331,35 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                 </div>
             </form>
         </div>
+    }
+}
+
+fn parse_num_suggestions(raw: &str) -> usize {
+    let max = crate::domain::MAX_SUGGESTIONS as i64;
+    match raw.trim().parse::<i64>() {
+        Ok(value) => value.clamp(1, max) as usize,
+        Err(_) => Settings::default().num_suggestions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestion_counts_are_clamped_and_invalid_input_uses_default() {
+        assert_eq!(parse_num_suggestions("0"), 1);
+        assert_eq!(parse_num_suggestions("-4"), 1);
+        assert_eq!(parse_num_suggestions("1"), 1);
+        assert_eq!(parse_num_suggestions("8"), 8);
+        assert_eq!(parse_num_suggestions("999"), 8);
+        assert_eq!(
+            parse_num_suggestions(""),
+            Settings::default().num_suggestions
+        );
+        assert_eq!(
+            parse_num_suggestions("nope"),
+            Settings::default().num_suggestions
+        );
     }
 }
