@@ -95,8 +95,23 @@ pub fn print_html(story: &Story) -> String {
     } else {
         story.info.title.trim()
     };
+    let author = story.info.author.trim();
     let mut body = String::new();
-    body.push_str(&format!("<h1>{}</h1>\n", escape_html(title)));
+
+    body.push_str(&format!(
+        "<section class=\"cover\" dir=\"{}\">\n<h1 class=\"cover-title\">{}</h1>\n",
+        text_direction(title),
+        escape_html(title),
+    ));
+    if !author.is_empty() {
+        body.push_str(&format!(
+            "<p class=\"cover-author\" dir=\"{}\">By {}</p>\n",
+            text_direction(author),
+            escape_html(author),
+        ));
+    }
+    body.push_str("</section>\n");
+
     let mut meta: Vec<&str> = Vec::new();
     if !story.info.genre.trim().is_empty() {
         meta.push(story.info.genre.trim());
@@ -112,33 +127,49 @@ pub fn print_html(story: &Story) -> String {
     }
     if !story.info.premise.trim().is_empty() {
         body.push_str(&format!(
-            "<p class=\"premise\">{}</p>\n",
+            "<p class=\"premise\" dir=\"{}\">{}</p>\n",
+            text_direction(story.info.premise.trim()),
             escape_html(story.info.premise.trim())
         ));
     }
-    for paragraph in &story.paragraphs {
-        body.push_str(&format!(
-            "<p dir=\"{}\">{}</p>\n",
-            text_direction(paragraph),
-            escape_html(paragraph)
-        ));
-    }
+
     if story.paragraphs.is_empty() {
         body.push_str("<p class=\"meta\">This story has no paragraphs yet.</p>\n");
+    } else {
+        body.push_str("<section class=\"story\">\n");
+        for paragraph in &story.paragraphs {
+            body.push_str(&format!(
+                "<p dir=\"{}\">{}</p>\n",
+                text_direction(paragraph),
+                escape_html(paragraph)
+            ));
+        }
+        body.push_str("</section>\n");
     }
 
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <title>{title}</title>\n<style>\n\
-         @page {{ margin: 22mm 18mm; }}\n\
+         @page {{ margin: 22mm 20mm; }}\n\
          html {{ color: #2b241c; background: #fff; }}\n\
          body {{ margin: 0; font-family: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Noto Naskh Arabic', serif;\n\
-                font-size: 12pt; line-height: 1.75; }}\n\
-         h1 {{ margin: 0 0 0.4em; font-size: 24pt; line-height: 1.2; }}\n\
-         .meta {{ margin: 0 0 1.6em; color: #6b5f52; font-size: 10pt; font-style: italic; }}\n\
-         .premise {{ margin: 0 0 2em; padding-left: 1em; border-left: 2px solid #b07a5e; color: #4d4339; }}\n\
-         p {{ margin: 0 0 1em; orphans: 2; widows: 2; }}\n\
-         p[dir='rtl'] {{ text-align: right; }}\n\
+                font-size: 11.5pt; line-height: 1.58; }}\n\
+         .cover {{ display: flex; flex-direction: column; justify-content: center; align-items: center;\n\
+                  min-height: 72vh; padding: 12mm 0; text-align: center;\n\
+                  break-after: page; page-break-after: always; }}\n\
+         .cover-title {{ max-width: 30rem; margin: 0; font-size: 28pt; line-height: 1.16;\n\
+                        font-weight: 600; overflow-wrap: break-word; }}\n\
+         .cover-author {{ margin: 1.25em 0 0; color: #6b5f52; font-size: 10pt;\n\
+                         letter-spacing: 0.035em; }}\n\
+         h1, .cover-title {{ break-after: avoid; }}\n\
+         .meta {{ margin: 0 0 1.6em; color: #6b5f52; font-size: 9.5pt; font-style: italic; }}\n\
+         .premise {{ margin: 0 0 2em; padding-inline-start: 1em; border-inline-start: 2px solid #b07a5e;\n\
+                     color: #4d4339; }}\n\
+         .story p {{ margin: 0; text-indent: 1.5em; orphans: 3; widows: 3;\n\
+                     text-align: justify; hyphens: auto; overflow-wrap: break-word; }}\n\
+         .story p:first-child {{ text-indent: 0; }}\n\
+         p[dir='rtl'] {{ text-align: right; hyphens: none; }}\n\
+         .story p[dir='rtl'] {{ text-align: right; }}\n\
          </style>\n</head>\n<body>\n{body}</body>\n</html>\n",
         title = escape_html(title),
     )
@@ -281,6 +312,39 @@ mod tests {
         let md = story_markdown(&s);
         assert!(md.starts_with("# Untitled story\n"));
         assert!(md.contains("0 words"));
+    }
+
+    #[test]
+    fn print_html_starts_with_a_book_cover_and_uses_novel_page_rules() {
+        let mut s = story();
+        s.info.author = "AuthorName".to_string();
+        let html = print_html(&s);
+
+        assert!(html.contains("<section class=\"cover\""));
+        assert!(html.contains("<h1 class=\"cover-title\">The Locked Room!</h1>"));
+        assert!(html.contains("<p class=\"cover-author\" dir=\"ltr\">By AuthorName</p>"));
+        assert!(html.contains("break-after: page; page-break-after: always;"));
+        assert!(html.contains("<section class=\"story\">"));
+        assert!(html.contains(".story p { margin: 0; text-indent: 1.5em;"));
+        assert!(html.contains(".story p:first-child { text-indent: 0; }"));
+        assert!(html.contains("orphans: 3; widows: 3;"));
+        assert!(html.contains("text-align: justify; hyphens: auto;"));
+        assert!(html.contains(".story p[dir='rtl']"));
+    }
+
+    #[test]
+    fn print_html_cover_escapes_author_and_title_and_omits_empty_author() {
+        let mut s = story();
+        s.info.title = "<script>".to_string();
+        s.info.author = "Mara & Ives".to_string();
+        let html = print_html(&s);
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("Mara &amp; Ives"));
+        assert!(!html.contains("<script>"));
+
+        s.info.author = "  ".to_string();
+        let no_author = print_html(&s);
+        assert!(!no_author.contains("<p class=\"cover-author\""));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Novelist
 
 An **AI-assisted collaborative novel-writing SPA** built with Rust + Yew 0.21 and compiled to
-WebAssembly with [Trunk](https://trunkrs.dev). Create a story (title, genre, premise,
+WebAssembly with [Trunk](https://trunkrs.dev). Create a story (title, author, genre, premise,
 characters, tone), write it paragraph by paragraph, and receive several diverse
 continuations after each paragraph. Suggestions consider the last paragraph, the story
 bible, recent/full story text, and a rolling whole-story summary.
@@ -16,15 +16,20 @@ own key in Settings.
 - **Story library:** responsive story grid; title, genre, premise, word count, last-edited
   time, two-click deletion, empty state, and one-click creation. Stories are sorted by
   recent edit.
-- **Guided setup:** title, eight genre chips, premise, character names (including
-  Enter-to-add), and tone.
+- **Guided setup:** title, author name, eight genre chips, premise, character names
+  (including Enter-to-add), and tone.
 - **Writer:** serif reading column, paragraph composer, per-story in-progress draft,
   word counts, story context, rolling-summary status, and accept / copy / regenerate
-  suggestions. **Ctrl+Enter** (or **Cmd+Enter**) adds a paragraph. An ambient background,
-  live waiting phrases with an elapsed clock, and an in-page **Options** panel keep the
-  writing session comfortable. Paragraphs (and the composer) auto-detect **LTR / RTL**
-  from their first strong character, so Persian, Arabic, Hebrew and Urdu books render
-  correctly.
+  suggestions. **Ctrl+Enter** (or **Cmd+Enter**) adds a paragraph. Any existing
+  paragraph can be loaded for in-place editing; submitting replaces it and restores
+  whatever was already in progress. An ambient background, live waiting phrases with an
+  elapsed clock, and an in-page **Options** panel keep the writing session comfortable.
+  Paragraphs (and the composer) auto-detect **LTR / RTL** from their first strong
+  character, so Persian, Arabic, Hebrew and Urdu books render correctly.
+- **Drafts:** **Draft** saves current composer text for later and clears it; **Drafts**
+  lists saved snippets. Choosing one inserts it, asking before replacing existing
+  input. In-progress text is saved automatically, but is separate from explicitly saved
+  drafts. Saved drafts are persisted per story.
 - **Responsive suggestion rail:** side-by-side reading + suggestions on desktop, stacked
   on mobile; skeletons, staggered entrance, clear offline/AI badge, inline errors and retry.
 - **Suggestion engine:** offline keyword-relevance templates are always available. AI mode
@@ -32,9 +37,9 @@ own key in Settings.
   fallback, while provider/parse failures are reported rather than hidden.
 - **Live AI feedback:** OpenAI-compatible **streaming** fills each suggestion card as it is
   written (with a caret), and model **reasoning/thinking** deltas are shown in a collapsible
-  panel. Providers that ignore streaming are handled transparently. When nothing streams,
-  rotating waiting phrases, an elapsed timer, and an indeterminate progress bar make slow
-  requests visibly alive.
+  terminal-style panel below the story paragraphs. Providers that ignore streaming are
+  handled transparently. When nothing streams, rotating waiting phrases, an elapsed timer,
+  and an indeterminate progress bar make slow requests visibly alive.
 - **Whole-story continuity:** story bible + truncated opening/recent text + last paragraph;
   lazy rolling summary after `CONTEXT_CHAR_LIMIT`, refreshed every fourth accepted
   paragraph. Failed refreshes keep the previous summary and pace retries; they do not erase
@@ -58,7 +63,9 @@ own key in Settings.
   rate limits, and request-id protection. Numeric counts are clamped.
 - **Export:** every library card can download the story as **Markdown** or open a
   print-ready page for **PDF** (the browser's print dialog → *Save as PDF*, which keeps
-  RTL text and fonts correct).
+  RTL text and fonts correct). Book printing starts with a separate title page — title
+  plus `By {author}` — then uses conventional paragraph indentation, orphan/widow
+  control, justification/hyphenation, and page-aware spacing on the story page.
 
 The current theme and story text are kept in localStorage. **An API key, when supplied,
 also stays in localStorage** and is sent only to the provider base URL you configure; it is
@@ -78,11 +85,14 @@ Production output is built with `cd app && trunk build --release`.
 
 ## Usage
 
-1. **Library → New story**; fill in title, genre, premise, characters, and tone, then
-   **Start writing**.
+1. **Library → New story**; fill in title, author, genre, premise, characters, and tone,
+   then **Start writing**.
 2. Write the next paragraph and choose **Add paragraph**, **Ctrl+Enter**, or **Cmd+Enter**.
+   Choose **Draft** to save text without adding it, or **Drafts** to insert a saved snippet.
+   Hover or focus a paragraph and choose **Edit** to revise it in place.
 3. Review suggestions: **Use this** accepts a continuation, **Copy** copies it, and
-   **Regenerate** asks for another set. You can always write your own paragraph instead.
+   **Regenerate** asks for another set. You can always write your own paragraph instead;
+   edits to existing paragraphs are explicitly yours, not AI rewrite suggestions.
 4. **Settings** chooses a provider, key, model, number/size/voice of suggestions, theme,
    and reading preferences. With no key, offline suggestions remain available.
 5. **Export .md** downloads a Markdown copy of a story; **Print / PDF** opens a printable
@@ -121,7 +131,7 @@ fetches the provider's catalogue and caches it locally. A test connection sends 
   context but provider quality, rate limits, and model mistakes still matter.
 - Print-to-PDF depends on the browser's print dialog; a blocked pop-up is reported and can
   be allowed. Markdown export always works.
-- Not implemented: rich text, paragraph editing/reordering, duplicate/rename,
+- Not implemented: rich text, paragraph reordering, duplicate/rename,
   accounts, cloud sync, backend key custody, or CI on a remote.
 
 ## Layout
