@@ -114,6 +114,7 @@ pub fn setup(props: &SetupProps) -> Html {
             </header>
 
             <form class="setup-form" onsubmit={on_submit}>
+                <p class="eyebrow">{ "A new story" }</p>
                 <div class="field">
                     <label for="setup-title">{ "Title" }</label>
                     <input

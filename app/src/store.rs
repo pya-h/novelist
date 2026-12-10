@@ -2,6 +2,7 @@ use crate::domain::{Settings, Story};
 
 pub const STORIES_KEY: &str = "novelist:stories";
 pub const SETTINGS_KEY: &str = "novelist:settings";
+pub const THEME_KEY: &str = "novelist:theme";
 
 pub fn encode_stories(stories: &[Story]) -> Result<String, serde_json::Error> {
     serde_json::to_string(stories)
@@ -13,14 +14,22 @@ pub fn decode_stories(raw: &str) -> Vec<Story> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-pub fn encode_settings(settings: &Settings) -> String {
-    serde_json::to_string(settings).unwrap_or_else(|_| "{}".to_string())
+pub fn encode_settings(settings: &Settings) -> Result<String, serde_json::Error> {
+    serde_json::to_string(settings)
 }
 
 pub fn decode_settings(raw: Option<&str>) -> Settings {
     raw.and_then(|s| serde_json::from_str(s).ok())
         .map(Settings::sanitized)
         .unwrap_or_default()
+}
+
+pub fn decode_theme(raw: Option<&str>) -> String {
+    match raw {
+        Some("light") => "light".to_string(),
+        Some("dark") => "dark".to_string(),
+        _ => "system".to_string(),
+    }
 }
 
 const DRAFT_PREFIX: &str = "novelist:draft:";
@@ -48,7 +57,7 @@ pub fn save_stories(stories: &[Story]) -> Result<(), String> {
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
         .set_item(STORIES_KEY, &payload)
-        .map_err(|e| e.message())
+        .map_err(|e| format!("{e:?}"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,10 +75,36 @@ pub fn load_settings() -> Settings {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_settings(settings: &Settings) {
-    if let Some(storage) = storage() {
-        let _ = storage.set_item(SETTINGS_KEY, &encode_settings(settings));
-    }
+pub fn save_settings(settings: &Settings) -> Result<(), String> {
+    let payload = encode_settings(settings).map_err(|e| e.to_string())?;
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    storage
+        .set_item(SETTINGS_KEY, &payload)
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_theme() -> String {
+    let stored = storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
+    decode_theme(stored.as_deref())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_theme(theme: &str) -> Result<(), String> {
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    storage
+        .set_item(THEME_KEY, &decode_theme(Some(theme)))
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_theme() -> String {
+    "system".to_string()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_theme(_theme: &str) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -83,24 +118,27 @@ pub fn load_settings() -> Settings {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_settings(_settings: &Settings) {}
+pub fn save_settings(_settings: &Settings) -> Result<(), String> {
+    Ok(())
+}
 
 /// The paragraph in progress lives next to its story, so a reload mid-sentence
 /// does not lose it. An empty draft removes the entry instead of storing it.
 #[cfg(target_arch = "wasm32")]
-pub fn save_draft(story_id: &str, text: &str) {
-    if let Some(storage) = storage() {
-        let key = draft_key(story_id);
-        if text.trim().is_empty() {
-            let _ = storage.remove_item(&key);
-        } else {
-            let _ = storage.set_item(&key, text);
-        }
+pub fn save_draft(story_id: &str, text: &str) -> Result<(), String> {
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    let key = draft_key(story_id);
+    if text.trim().is_empty() {
+        storage.remove_item(&key).map_err(|e| format!("{e:?}"))
+    } else {
+        storage.set_item(&key, text).map_err(|e| format!("{e:?}"))
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_draft(_story_id: &str, _text: &str) {}
+pub fn save_draft(_story_id: &str, _text: &str) -> Result<(), String> {
+    Ok(())
+}
 
 #[cfg(target_arch = "wasm32")]
 pub fn load_draft(story_id: &str) -> String {
@@ -160,14 +198,24 @@ mod tests {
             preset: "groq".to_string(),
             ..Settings::default()
         };
-        assert_eq!(decode_settings(Some(&encode_settings(&custom))), custom);
+        let encoded = encode_settings(&custom).expect("serialize");
+        assert_eq!(decode_settings(Some(&encoded)), custom);
     }
 
     #[test]
     fn keys_are_namespaced() {
         assert!(STORIES_KEY.starts_with("novelist:"));
         assert!(SETTINGS_KEY.starts_with("novelist:"));
+        assert!(THEME_KEY.starts_with("novelist:"));
         assert_ne!(STORIES_KEY, SETTINGS_KEY);
+    }
+
+    #[test]
+    fn theme_only_accepts_supported_modes() {
+        assert_eq!(decode_theme(None), "system");
+        assert_eq!(decode_theme(Some("light")), "light");
+        assert_eq!(decode_theme(Some("dark")), "dark");
+        assert_eq!(decode_theme(Some("sepia")), "system");
     }
 
     #[test]
@@ -193,7 +241,7 @@ mod tests {
     #[test]
     fn host_draft_access_is_a_no_op() {
         assert_eq!(load_draft("story-1-1"), "");
-        save_draft("story-1-1", "half a paragraph");
+        save_draft("story-1-1", "half a paragraph").expect("host draft no-op");
     }
 
     #[test]

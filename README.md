@@ -1,29 +1,51 @@
 # Novelist
 
-An **AI-assisted collaborative novel-writing SPA** built with Rust + Yew 0.21 (compiled to
-wasm32 via [Trunk](https://trunkrs.dev)). Create a book (title, genre, premise, characters,
-tone), write it paragraph by paragraph, and after each paragraph the app proposes the next
-paragraph(s) — consistent with **both** the last paragraph and the **whole story** (via a
-rolling story summary). MVP is client-only: all state persists in the browser's localStorage.
+An **AI-assisted collaborative novel-writing SPA** built with Rust + Yew 0.21 and compiled to
+WebAssembly with [Trunk](https://trunkrs.dev). Create a story (title, genre, premise,
+characters, tone), write it paragraph by paragraph, and receive several diverse
+continuations after each paragraph. Suggestions consider the last paragraph, the story
+bible, recent/full story text, and a rolling whole-story summary.
 
-The app works with **no API key** (offline template engine) and can use free AI providers
-when you add a key in Settings.
+Novelist is client-only. Stories, drafts, settings, and theme preference live in this
+browser's localStorage; no backend or account is required. The app works with **no API key**
+using its offline template engine, or with an OpenAI-compatible provider when you add your
+own key in Settings.
 
 ## Features
 
-- Story library with cards (title, genre, word count, last-edited time)
-- Setup form: title, genre chips, premise, character list, tone
-- Writer: reading pane, paragraph composer, suggestions panel (accept / copy / regenerate)
-- Offline suggestion engine (template + keyword-relevance ranked) — always available, badged
-  "offline" when no AI provider is configured
-- AI layer (OpenAI-compatible): presets for OpenRouter (default), Groq, HuggingFace router,
-  and a custom endpoint; typed errors, request timeout, stale-response guard
-- Prompt pipeline: story bible + rolling story summary + truncated story text + last
-  paragraph → "exactly N diverse continuations as JSON"
-- Rolling story summary: lazy first (when story text crosses 16 000 chars), then refreshed
-  every 4th accepted paragraph; failed refresh keeps the previous summary
-- localStorage persistence (namespaced keys), debounced autosave (~800 ms), drafts saved
-  per story
+- **Story library:** responsive story grid; title, genre, premise, word count, last-edited
+  time, two-click deletion, empty state, and one-click creation. Stories are sorted by
+  recent edit.
+- **Guided setup:** title, eight genre chips, premise, character names (including
+  Enter-to-add), and tone.
+- **Writer:** serif reading column, paragraph composer, per-story in-progress draft,
+  word counts, story context, rolling-summary status, and accept / copy / regenerate
+  suggestions. **Ctrl+Enter** (or **Cmd+Enter**) adds a paragraph.
+- **Responsive suggestion rail:** side-by-side reading + suggestions on desktop, stacked
+  on mobile; skeletons, staggered entrance, clear offline/AI badge, inline errors and retry.
+- **Suggestion engine:** offline keyword-relevance templates are always available. AI mode
+  requests exactly N diverse continuations as JSON; malformed AI output has an offline
+  fallback, while provider/parse failures are reported rather than hidden.
+- **Whole-story continuity:** story bible + truncated opening/recent text + last paragraph;
+  lazy rolling summary after `CONTEXT_CHAR_LIMIT`, refreshed every fourth accepted
+  paragraph. Failed refreshes keep the previous summary and pace retries; they do not erase
+  already learned context.
+- **Persistence:** namespaced localStorage keys, ~800 ms debounced autosave, autosave
+  **Saved / Saving / Save failed** indicator, page-hide flush, draft recovery, corrupt
+  payload recovery, stale-response protection, and orphaned-draft cleanup.
+- **Theme:** **Auto / Light / Dark**, defaulting to `prefers-color-scheme`; remembered
+  locally. Warm parchment + ink light theme and warm dark theme share semantic tokens.
+- **Motion & accessibility:** view transitions, card/suggestion entrance, hover/press
+  feedback, shimmer, autosave pulse; keyboard access; visible focus; responsive layout;
+  `prefers-reduced-motion` disables animation and transitions. No remote fonts or assets.
+- **Settings:** provider preset (OpenRouter default, Groq, HuggingFace router, custom),
+  base URL, API key, model + live model list where supported, suggestions per paragraph
+  (1–8), connection test, invalidation of stale results, and typed provider errors,
+  timeout, rate limits, and request-id protection. Numeric counts are clamped.
+
+The current theme and story text are kept in localStorage. **An API key, when supplied,
+also stays in localStorage** and is sent only to the provider base URL you configure; it is
+never needed for offline mode. Nothing else leaves the machine.
 
 ## Quick start
 
@@ -35,73 +57,81 @@ Prerequisites: Rust pinned in `app/rust-toolchain.toml`, `trunk`, and the
 ```
 
 Open `http://127.0.0.1:8080`. `./run.sh` serves the app at `http://127.0.0.1:8080`.
+Production output is built with `cd app && trunk build --release`.
 
 ## Usage
 
-1. **Library** → **New story** → fill in title, genre (chips), premise, characters (add
-   names), tone → **Start writing**.
-2. Write the next paragraph in the composer and click **Add paragraph**.
-3. The suggestions panel refreshes (debounced ~600 ms). Use **Use this** to accept a
-   suggestion as your next paragraph, or click **Regenerate**.
-4. **Settings** configures the AI provider (preset, base URL, API key, model, number of
-   suggestions per paragraph) and offers a "Test connection" button.
+1. **Library → New story**; fill in title, genre, premise, characters, and tone, then
+   **Start writing**.
+2. Write the next paragraph and choose **Add paragraph**, **Ctrl+Enter**, or **Cmd+Enter**.
+3. Review suggestions: **Use this** accepts a continuation, **Copy** copies it, and
+   **Regenerate** asks for another set. You can always write your own paragraph instead.
+4. **Settings** chooses a provider, key, model, and number of suggestions. With no key,
+   offline suggestions remain available.
 
-**Offline mode**: with no API key configured, the app uses the offline engine and shows an
-"offline" badge on suggestions. This is the default; the app still works fully.
+## Provider presets
 
-## Configuration
+Settings are stored in localStorage (`novelist:settings`). The provider key holds an
+API key only when you choose to enter one.
 
-Settings are stored in localStorage (`novelist:settings`). The table below lists the
-provider presets:
+| preset | base URL | key needed | notes |
+|--------|----------|------------|-------|
+| openrouter (default) | `https://openrouter.ai/api/v1` | free account key | `openrouter/free`; 12 `:free` models listed; keyless `/v1/models` |
+| groq | `https://api.groq.com/openai/v1` | free account key | fast; free-tier rate limits |
+| huggingface | `https://router.huggingface.co/v1` | HF token | **needs PRO/credits**; not a free tier |
+| custom | user-entered | user-entered | any OpenAI-compatible endpoint |
 
-| preset         | base url                          | key needed          | notes                                        |
-|----------------|-----------------------------------|---------------------|----------------------------------------------|
-| openrouter (default) | `https://openrouter.ai/api/v1`  | free account key    | 12 `:free` models; `/v1/models` works keyless |
-| groq           | `https://api.groq.com/openai/v1` | free account key    | fast, generous free limits                   |
-| huggingface    | `https://router.huggingface.co/v1`| hf token            | **needs PRO/credits** — not free              |
-| custom         | user-entered                      | user-entered        | any OpenAI-compatible endpoint               |
-
-The model field can be a model id; "Fetch models" fills the datalist when the provider
-supports it.
+The model field accepts a model id; **Fetch models** populates suggestions when the provider
+supports listing. A test connection sends a tiny `ping`, not story content.
 
 ## Honest limitations
 
+- **A real key is needed for AI-generated suggestions.** Offline mode is complete but
+  template-based, not full novelistic AI. The optional provider smoke test (real success,
+  401, rate-limit, and provider responses) requires your own key entered by you in Settings;
+  no key is shared with the assistant.
+- **Free tiers are rate-limited.** OpenRouter's $0 plan allows ~50 free-model requests/day;
+  Groq's free tier has separate RPM/RPD limits. A 429 uses offline suggestions for that
+  round and surfaces a provider error; no request-storm retries are performed.
 - **HF router is not free.** Verified 2026-12-10: `api-inference.huggingface.co` no longer
   resolves in DNS; `router.huggingface.co` is pay-as-you-go (free accounts get $0 credits).
-- **Free tiers are rate-limited.** OpenRouter's $0 plan allows ~50 free-model requests/day;
-  Groq's free tier has lower RPM limits. Exceeding them yields a typed 429 error and the
-  offline fallback covers that round.
-- **A real key is needed for the AI path.** The Phase 2 smoke (success / 401 / rate-limit
-  paths) is blocked on the owner's free key, which must be entered into Settings by the
-  owner (never pasted into chat).
-- **Ctrl+Enter submit** is planned but disabled pending web-sys API compatibility.
-- Planned (not implemented): richer writer layout (reading pane + suggestion rail side by
-  side on desktop), story export, duplicate/rename, CI workflow.
+- Browser localStorage is device-local, not encrypted backup or multi-device sync. A saved
+  provider key should not be used on a shared browser.
+- AI output cannot guarantee perfect continuity; the rolling summary improves long-story
+  context but provider quality, rate limits, and model mistakes still matter.
+- Not implemented: rich text, paragraph editing/reordering, story export, duplicate/rename,
+  accounts, cloud sync, backend key custody, or CI on a remote.
 
 ## Layout
 
-```
-src/
-  domain.rs          Story/StoryInfo/Settings types, serde roundtrips
-  store.rs          localStorage persistence (stories, settings, drafts)
-  ai.rs             provider presets, typed AI errors, chat/models calls, timeout
-  prompt.rs         prompt building, story-text truncation, JSON extraction
-  summary.rs        rolling summary scheduling + request building
-  suggestion_engine.rs  offline template engine
+```text
+app/src/
+  domain.rs             story/settings types, ids, word counts, suggestion bounds
+  store.rs              localStorage stories/settings/drafts/theme + serialization
+  ai.rs                 provider presets, chat/models, typed errors, timeout
+  prompt.rs             story-bible prompts, truncation, JSON extraction
+  summary.rs            rolling-summary scheduling + request construction
+  suggestion_engine.rs  offline template engine + keyword relevance
   views/
-    library.rs      story cards, delete (two-click confirm), new story
-    setup.rs        story creation form
-    writer.rs       writer shell, suggestions panel, composer, draft handling
-    settings.rs     provider/key/model config, test connection
+    library.rs          responsive story cards + theme + creation/deletion
+    setup.rs            story setup form
+    writer.rs           reading/composer + suggestion rail + drafts + shortcuts
+    settings.rs         provider/key/model config + test + request guards
+app/style.css         semantic tokens, light/dark, motion, responsive layout
 ```
 
 ## Verification
 
 Run from `app/`.
 
-- `cargo fmt --all -- --check` clean
-- `cargo check --all-targets` clean; `cargo check --target wasm32-unknown-unknown` clean
-- `cargo clippy --all-targets -- -D warnings` clean (host; wasm target without tests)
-- no `.unwrap()` outside tests (grep)
-- `cargo test` green (58 tests)
-- `trunk build` (dev and release) green
+- `cargo fmt --all -- --check`
+- `cargo check --all-targets`
+- `cargo check --target wasm32-unknown-unknown`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo clippy --target wasm32-unknown-unknown -- -D warnings`
+- no `.unwrap()` outside tests
+- `cargo test`
+- `trunk build` and `trunk build --release`
+- real Chromium checks: create → write → suggest → accept → reload → persist; Ctrl+Enter;
+  offline suggestions; autosave; theme; reduced motion; light/dark; desktop/mobile;
+  horizontal-overflow checks; console-error checks

@@ -9,6 +9,7 @@ pub struct SettingsProps {
     pub settings: Settings,
     pub on_save: Callback<Settings>,
     pub on_cancel: Callback<MouseEvent>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -226,6 +227,12 @@ pub fn settings_view(props: &SettingsProps) -> Html {
             </header>
 
             <form class="setup-form" onsubmit={on_submit}>
+                <p class="eyebrow">{ "Writing intelligence" }</p>
+                if let Some(error) = &props.error {
+                    <div class="error-banner" role="alert">
+                        <span>{ error.clone() }</span>
+                    </div>
+                }
                 <div class="field">
                     <label for="settings-preset">{ "AI provider" }</label>
                     <select id="settings-preset" value={(*preset).clone()} onchange={on_preset}>
@@ -282,7 +289,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                         </button>
                     </div>
                     if let Some(error) = (*models_error).clone() {
-                        <p class="error-text">{ error }</p>
+                        <p class="error-text" role="alert">{ error }</p>
                     } else if !models.is_empty() {
                         <small class="hint">{ format!("{} models available.", models.len()) }</small>
                     }
@@ -318,7 +325,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                             TestState::Idle => html! {},
                             TestState::Testing => html! { <span class="hint">{ "Testing…" }</span> },
                             TestState::Passed => html! { <span class="ok-text">{ "Connection OK." }</span> },
-                            TestState::Failed(msg) => html! { <span class="error-text">{ msg.clone() }</span> },
+                            TestState::Failed(msg) => html! { <span class="error-text" role="alert">{ msg.clone() }</span> },
                         } }
                     </div>
                 </div>

@@ -8,6 +8,8 @@ pub struct LibraryProps {
     pub on_delete: Callback<String>,
     pub on_new: Callback<MouseEvent>,
     pub on_settings: Callback<MouseEvent>,
+    pub theme: String,
+    pub on_theme: Callback<String>,
 }
 
 #[function_component(Library)]
@@ -30,24 +32,54 @@ pub fn library(props: &LibraryProps) -> Html {
         })
     };
 
-    // Theme toggle disabled for now - will be added in a future iteration
+    let (next_theme, theme_label, theme_icon) = match props.theme.as_str() {
+        "light" => ("dark", "Light", "☀"),
+        "dark" => ("system", "Dark", "☾"),
+        _ => ("light", "Auto", "◐"),
+    };
+    let on_theme_click = props.on_theme.reform(move |_| next_theme.to_string());
 
     html! {
         <div class="view library">
             <header class="topbar">
-                <h1 class="brand">{ "Novelist" }</h1>
-                <button class="btn ghost" onclick={props.on_settings.clone()}>
-                    { "Settings" }
-                </button>
-                <button class="btn primary" onclick={props.on_new.clone()}>
-                    { "New story" }
-                </button>
+                <div class="brand-lockup">
+                    <span class="brand-mark" aria-hidden="true">{ "N" }</span>
+                    <div>
+                        <p class="eyebrow">{ "Your private writing room" }</p>
+                        <h1 class="brand">{ "Novelist" }</h1>
+                    </div>
+                </div>
+                <div class="topbar-actions">
+                    <button
+                        type="button"
+                        class="btn ghost theme-toggle"
+                        onclick={on_theme_click}
+                        title={format!("Theme: {theme_label}. Click to change.")}
+                        aria-label={format!("Switch theme; current theme mode is {theme_label}")}
+                    >
+                        <span aria-hidden="true">{ theme_icon }</span>
+                        <span>{ theme_label }</span>
+                    </button>
+                    <button class="btn ghost" onclick={props.on_settings.clone()}>
+                        { "Settings" }
+                    </button>
+                    <button class="btn primary" onclick={props.on_new.clone()}>
+                        { "New story" }
+                    </button>
+                </div>
             </header>
 
             if props.stories.is_empty() {
                 <div class="empty-state">
-                    <p class="empty-title">{ "No stories yet." }</p>
-                    <p>{ "Start your first one — the app keeps everything in this browser." }</p>
+                    <div class="empty-art" aria-hidden="true">
+                        <span></span><span></span><span></span>
+                    </div>
+                    <p class="eyebrow">{ "The first page is blank" }</p>
+                    <p class="empty-title">{ "What will you tell?" }</p>
+                    <p>{ "Create a world, gather your cast, and write one paragraph at a time. Everything stays in this browser." }</p>
+                    <button class="btn primary" onclick={props.on_new.clone()}>
+                        { "Begin a story" }
+                    </button>
                 </div>
             } else {
                 <div class="card-grid">
@@ -56,8 +88,8 @@ pub fn library(props: &LibraryProps) -> Html {
                         let deleting = (*pending_delete).as_deref() == Some(id.as_str());
                         let on_open_click = props.on_open.clone();
                         let open_id_click = id.clone();
-                        let on_open_key = props.on_open.clone();
-                        let open_id_key = id.clone();
+                        let on_open_title = props.on_open.clone();
+                        let open_id_title = id.clone();
                         let on_delete = on_delete_click.clone();
                         let delete_id = id;
                         let title = if story.info.title.trim().is_empty() {
@@ -68,22 +100,22 @@ pub fn library(props: &LibraryProps) -> Html {
                         html! {
                             <article
                                 class="card"
-                                role="button"
-                                tabindex="0"
                                 onclick={Callback::from(move |_| on_open_click.emit(open_id_click.clone()))}
-                                onkeydown={Callback::from(move |e: KeyboardEvent| {
-                                    // space or enter on the inner delete button must
-                                    // not open the card as well
-                                    if e.target() == e.current_target()
-                                        && (e.key() == "Enter" || e.key() == " ")
-                                    {
-                                        e.prevent_default();
-                                        on_open_key.emit(open_id_key.clone());
-                                    }
-                                })}
                             >
                                 <div class="card-head">
-                                    <h2 class="card-title">{ title }</h2>
+                                    <h2 class="card-title">
+                                        <button
+                                            type="button"
+                                            class="card-title-button"
+                                            aria-label={format!("Open {title}")}
+                                            onclick={Callback::from(move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                on_open_title.emit(open_id_title.clone());
+                                            })}
+                                        >
+                                            { title }
+                                        </button>
+                                    </h2>
                                     <button
                                         type="button"
                                         class={classes!("btn", "danger", "ghost", deleting.then_some("confirm"))}

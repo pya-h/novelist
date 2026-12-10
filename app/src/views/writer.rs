@@ -56,6 +56,7 @@ pub fn writer(props: &WriterProps) -> Html {
     let copied_idx = use_state(|| None::<usize>);
     let copy_failed_idx = use_state(|| None::<usize>);
     let summary_notice = use_state(|| None::<String>);
+    let draft_failed = use_state(|| false);
     let seq = use_mut_ref(|| 0u32);
 
     // Refresh suggestions after each accepted paragraph (debounced) and on
@@ -195,18 +196,20 @@ pub fn writer(props: &WriterProps) -> Html {
 
     let on_draft = {
         let draft = draft.clone();
+        let draft_failed = draft_failed.clone();
         let story_id = props.story.id.clone();
         Callback::from(move |e: InputEvent| {
             let area: HtmlTextAreaElement = e.target_unchecked_into();
             let value = area.value();
             // written through immediately: a reload must not lose the sentence
-            store::save_draft(&story_id, &value);
+            draft_failed.set(store::save_draft(&story_id, &value).is_err());
             draft.set(value);
         })
     };
 
     let append_paragraph = {
         let draft = draft.clone();
+        let draft_failed = draft_failed.clone();
         let snapshot = props.story.clone();
         let suggestions = suggestions.clone();
         let on_update = props.on_update.clone();
@@ -221,7 +224,7 @@ pub fn writer(props: &WriterProps) -> Html {
             story.touch(now_ms());
             suggestions.set(SuggestState::Loading);
             on_update.emit(story);
-            store::save_draft(&story_id, "");
+            draft_failed.set(store::save_draft(&story_id, "").is_err());
             draft.set(String::new());
         }
     };
@@ -284,11 +287,15 @@ pub fn writer(props: &WriterProps) -> Html {
 
     html! {
         <div class="view writer">
-            <header class="topbar">
-                <button class="btn ghost" onclick={props.on_back.clone()}>
+            <header class="topbar writer-topbar">
+                <button class="btn ghost back-btn" onclick={props.on_back.clone()}>
+                    <span aria-hidden="true">{ "←" }</span>
                     { "Library" }
                 </button>
-                <h1 class="brand">{ title }</h1>
+                <div class="writer-title-block">
+                    <p class="eyebrow">{ "Your story" }</p>
+                    <h1 class="brand">{ title }</h1>
+                </div>
                 <span class="spacer" />
             </header>
 
@@ -308,81 +315,104 @@ pub fn writer(props: &WriterProps) -> Html {
             }
 
             if let Some(notice) = (*summary_notice).clone() {
-                <p class="hint summary-notice">{ notice }</p>
+                <p class="hint summary-notice" role="status">{ notice }</p>
             }
 
-            <section class="reading">
-                if props.story.paragraphs.is_empty() {
-                    <p class="empty-title">{ "Nothing written yet — start with the first paragraph." }</p>
-                } else {
-                    { for props.story.paragraphs.iter().map(|p| html! { <p class="paragraph">{ p }</p> }) }
-                }
-            </section>
+            if *draft_failed {
+                <p class="hint summary-notice" role="alert">
+                    { "Your in-progress draft could not be saved in this browser; keep this page open or copy your text." }
+                </p>
+            }
 
-            { match &*suggestions {
-                SuggestState::Loading => html! {
-                    <section class="suggestions">
-                        <div class="suggest-head">
-                            <h3>{ "Suggestions" }</h3>
+            <div class="writer-layout">
+                <div class="writer-main">
+                    <section class="reading" aria-label="Story so far">
+                        if props.story.paragraphs.is_empty() {
+                            <div class="reading-empty">
+                                <p class="empty-title">{ "Nothing written yet." }</p>
+                                <p>{ "Start with a small moment. The story only has to begin once." }</p>
+                            </div>
+                        } else {
+                            { for props.story.paragraphs.iter().map(|p| html! { <p class="paragraph">{ p }</p> }) }
+                        }
+                    </section>
+
+                    <section class="composer">
+                        <div class="composer-head">
+                            <label for="composer-box">{ "Write the next paragraph" }</label>
+                            <span class="word-hint">{ format!("{} words", draft.split_whitespace().count()) }</span>
                         </div>
-                        <div class="suggest-grid">
-                            { for (0..clamp_suggestions(props.settings.num_suggestions))
-                                .map(|_| html! { <div class="skeleton card-skeleton" /> }) }
+                        <textarea
+                            id="composer-box"
+                            rows={6}
+                            placeholder="Continue the story…"
+                            value={(*draft).clone()}
+                            oninput={on_draft}
+                            onkeydown={on_keydown}
+                        />
+                        <div class="composer-footer">
+                            <p class="hint shortcut-hint">
+                                { "Ctrl/⌘ + Enter to add · drafts save automatically" }
+                            </p>
+                            <button
+                                class="btn primary"
+                                onclick={on_add}
+                                disabled={draft.trim().is_empty()}
+                            >
+                                { "Add paragraph" }
+                                <span aria-hidden="true">{ "→" }</span>
+                            </button>
                         </div>
                     </section>
-                },
-                SuggestState::Ready { offline, items } => html! {
-                    <SuggestList
-                        items={items.clone()}
-                        offline={*offline}
-                        error={None::<String>}
-                        copied_idx={*copied_idx}
-                        copy_failed_idx={*copy_failed_idx}
-                        on_accept={Callback::from({
-                            let append = append_paragraph.clone();
-                            move |text: String| append(text)
-                        })}
-                        on_copy={on_copy.clone()}
-                        on_regenerate={on_regenerate.clone()}
-                    />
-                },
-                SuggestState::Failed { error, items } => html! {
-                    <SuggestList
-                        items={items.clone()}
-                        offline={true}
-                        error={Some(error.clone())}
-                        copied_idx={*copied_idx}
-                        copy_failed_idx={*copy_failed_idx}
-                        on_accept={Callback::from({
-                            let append = append_paragraph.clone();
-                            move |text: String| append(text)
-                        })}
-                        on_copy={on_copy.clone()}
-                        on_regenerate={on_regenerate.clone()}
-                    />
-                },
-            } }
-
-            <section class="composer">
-                <label for="composer-box">{ "Write the next paragraph" }</label>
-                <textarea
-                    id="composer-box"
-                    rows={5}
-                    placeholder="Continue the story…"
-                    value={(*draft).clone()}
-                    oninput={on_draft}
-                    onkeydown={on_keydown}
-                />
-                <div class="form-actions">
-                    <button
-                        class="btn primary"
-                        onclick={on_add}
-                        disabled={draft.trim().is_empty()}
-                    >
-                        { "Add paragraph" }
-                    </button>
                 </div>
-            </section>
+
+                <aside class="writer-rail" aria-label="Suggestions">
+                    { match &*suggestions {
+                        SuggestState::Loading => html! {
+                            <section class="suggestions">
+                                <div class="suggest-head">
+                                    <h3>{ "Suggestions" }</h3>
+                                    <span class="thinking" aria-hidden="true"></span>
+                                </div>
+                                <div class="suggest-grid">
+                                    { for (0..clamp_suggestions(props.settings.num_suggestions))
+                                        .map(|_| html! { <div class="skeleton card-skeleton" /> }) }
+                                </div>
+                            </section>
+                        },
+                        SuggestState::Ready { offline, items } => html! {
+                            <SuggestList
+                                items={items.clone()}
+                                offline={*offline}
+                                error={None::<String>}
+                                copied_idx={*copied_idx}
+                                copy_failed_idx={*copy_failed_idx}
+                                on_accept={Callback::from({
+                                    let append = append_paragraph.clone();
+                                    move |text: String| append(text)
+                                })}
+                                on_copy={on_copy.clone()}
+                                on_regenerate={on_regenerate.clone()}
+                            />
+                        },
+                        SuggestState::Failed { error, items } => html! {
+                            <SuggestList
+                                items={items.clone()}
+                                offline={true}
+                                error={Some(error.clone())}
+                                copied_idx={*copied_idx}
+                                copy_failed_idx={*copy_failed_idx}
+                                on_accept={Callback::from({
+                                    let append = append_paragraph.clone();
+                                    move |text: String| append(text)
+                                })}
+                                on_copy={on_copy.clone()}
+                                on_regenerate={on_regenerate.clone()}
+                            />
+                        },
+                    } }
+                </aside>
+            </div>
         </div>
     }
 }
@@ -437,6 +467,10 @@ pub fn suggest_list(props: &SuggestListProps) -> Html {
                         let copy_failed = props.copy_failed_idx == Some(i);
                         html! {
                             <article class="suggest-card">
+                                <div class="suggest-card-head">
+                                    <span class="suggest-number" aria-hidden="true">{ format!("{:02}", i + 1) }</span>
+                                    <span class="suggest-kicker">{ "Continuation" }</span>
+                                </div>
                                 <p class="suggest-text">{ text.clone() }</p>
                                 <div class="suggest-actions">
                                     <button
@@ -448,6 +482,7 @@ pub fn suggest_list(props: &SuggestListProps) -> Html {
                                     <button
                                         class="btn ghost"
                                         onclick={Callback::from(move |_| copy.emit((i, text_for_copy.clone())))}
+                                        aria-live="polite"
                                     >
                                         { if copied { "Copied!" } else if copy_failed { "Copy failed" } else { "Copy" } }
                                     </button>

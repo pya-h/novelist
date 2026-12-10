@@ -18,6 +18,13 @@ use yew::prelude::*;
 
 const AUTOSAVE_DEBOUNCE_MS: u32 = 800;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutosaveState {
+    Saved,
+    Saving,
+    Failed,
+}
+
 enum View {
     Library,
     Setup,
@@ -30,29 +37,64 @@ fn app() -> Html {
     let stories = use_state(store::load_stories);
     let settings = use_state(store::load_settings);
     let view = use_state(|| View::Library);
+    let autosave = use_state(|| AutosaveState::Saved);
+    let settings_error = use_state(|| None::<String>);
+    let theme = use_state(store::load_theme);
 
     // Debounced autosave: the last write wins, and unmount cancels the timer.
+    let autosave_initialized = use_mut_ref(|| false);
+    let save_pending = use_mut_ref(|| false);
     {
         let stories = stories.clone();
+        let autosave = autosave.clone();
+        let autosave_initialized = autosave_initialized.clone();
+        let save_pending = save_pending.clone();
         use_effect_with((*stories).clone(), move |stories| {
-            let snapshot = stories.clone();
-            let handle = gloo_timers::callback::Timeout::new(AUTOSAVE_DEBOUNCE_MS, move || {
-                let _ = store::save_stories(&snapshot);
-            });
-            move || {
-                handle.cancel();
+            if !*autosave_initialized.borrow() {
+                *autosave_initialized.borrow_mut() = true;
+                return Box::new(move || {}) as Box<dyn FnOnce()>;
             }
+
+            let snapshot = stories.clone();
+            *save_pending.borrow_mut() = true;
+            autosave.set(AutosaveState::Saving);
+            let autosave = autosave.clone();
+            let save_pending = save_pending.clone();
+            let handle = gloo_timers::callback::Timeout::new(AUTOSAVE_DEBOUNCE_MS, move || {
+                let result = store::save_stories(&snapshot);
+                let succeeded = result.is_ok();
+                *save_pending.borrow_mut() = !succeeded;
+                autosave.set(if succeeded {
+                    AutosaveState::Saved
+                } else {
+                    AutosaveState::Failed
+                });
+            });
+            Box::new(move || {
+                handle.cancel();
+            }) as Box<dyn FnOnce()>
         });
     }
 
     // the debounce must not cost the last write when the tab goes away
     {
-        let stories = stories.clone();
-        use_effect_with((), move |_| {
-            let stories = stories.clone();
+        // cloned handles keep old snapshots; rebind pagehide as stories change
+        let autosave = autosave.clone();
+        let save_pending = save_pending.clone();
+        use_effect_with((*stories).clone(), move |stories| {
+            let snapshot = stories.clone();
             let flush = Closure::<dyn FnMut()>::new(move || {
-                let snapshot = (*stories).clone();
-                let _ = store::save_stories(&snapshot);
+                if !*save_pending.borrow() {
+                    return;
+                }
+                let result = store::save_stories(&snapshot);
+                let succeeded = result.is_ok();
+                *save_pending.borrow_mut() = !succeeded;
+                autosave.set(if succeeded {
+                    AutosaveState::Saved
+                } else {
+                    AutosaveState::Failed
+                });
             });
             if let Some(window) = web_sys::window() {
                 window.set_onpagehide(Some(flush.as_ref().unchecked_ref()));
@@ -63,6 +105,21 @@ fn app() -> Html {
                 }
                 drop(flush);
             }
+        });
+    }
+
+    {
+        let theme = theme.clone();
+        use_effect_with((*theme).clone(), move |theme| {
+            if let Some(document) = web_sys::window().and_then(|window| window.document())
+                && let Some(root) = document.document_element()
+            {
+                let _ = root.set_attribute("data-theme", theme);
+            }
+            if let Err(message) = store::save_theme(theme) {
+                web_sys::console::warn_1(&message.into());
+            }
+            move || {}
         });
     }
 
@@ -84,11 +141,14 @@ fn app() -> Html {
     let on_delete = {
         let stories = stories.clone();
         let view = view.clone();
+        let autosave = autosave.clone();
         Callback::from(move |id: String| {
             let remaining: Vec<Story> = (*stories).iter().filter(|s| s.id != id).cloned().collect();
             stories.set(remaining);
             // an orphaned draft would outlive its story
-            store::save_draft(&id, "");
+            if store::save_draft(&id, "").is_err() {
+                autosave.set(AutosaveState::Failed);
+            }
             if matches!(&*view, View::Writer(open) if *open == id) {
                 view.set(View::Library);
             }
@@ -143,8 +203,15 @@ fn app() -> Html {
     let on_save_settings = {
         let settings = settings.clone();
         let view = view.clone();
+        let settings_error = settings_error.clone();
         Callback::from(move |updated: Settings| {
-            store::save_settings(&updated);
+            if let Err(message) = store::save_settings(&updated) {
+                settings_error.set(Some(format!(
+                    "Settings could not be saved in this browser: {message}"
+                )));
+                return;
+            }
+            settings_error.set(None);
             settings.set(updated);
             view.set(View::Library);
         })
@@ -152,7 +219,27 @@ fn app() -> Html {
 
     let on_cancel_settings = {
         let view = view.clone();
-        Callback::from(move |_: MouseEvent| view.set(View::Library))
+        let settings_error = settings_error.clone();
+        Callback::from(move |_: MouseEvent| {
+            settings_error.set(None);
+            view.set(View::Library);
+        })
+    };
+
+    let on_theme = {
+        let theme = theme.clone();
+        Callback::from(move |value: String| theme.set(value))
+    };
+
+    let autosave_label = match *autosave {
+        AutosaveState::Saved => "Saved",
+        AutosaveState::Saving => "Saving…",
+        AutosaveState::Failed => "Save failed",
+    };
+    let autosave_class = match *autosave {
+        AutosaveState::Saved => "saved",
+        AutosaveState::Saving => "saving",
+        AutosaveState::Failed => "failed",
     };
 
     html! {
@@ -166,6 +253,7 @@ fn app() -> Html {
                         settings={(*settings).clone()}
                         on_save={on_save_settings}
                         on_cancel={on_cancel_settings}
+                        error={(*settings_error).clone()}
                     />
                 },
                 (View::Writer(_), Some(story)) => html! {
@@ -183,9 +271,21 @@ fn app() -> Html {
                         on_delete={on_delete}
                         on_new={on_new}
                         on_settings={on_open_settings}
+                        theme={(*theme).clone()}
+                        on_theme={on_theme}
                     />
                 },
             } }
+            <div
+                class={classes!("autosave-indicator", autosave_class)}
+                aria-live="polite"
+                aria-atomic="true"
+                role="status"
+                title={if *autosave == AutosaveState::Failed { "Changes could not be saved in this browser." } else { "" }}
+            >
+                <span class="autosave-dot" aria-hidden="true"></span>
+                { autosave_label }
+            </div>
         </div>
     }
 }
