@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
 pub struct StoryInfo {
     pub title: String,
+    #[serde(default)]
+    pub author: String,
     pub genre: String,
     pub premise: String,
     pub characters: Vec<String>,
@@ -19,6 +21,9 @@ pub struct Story {
     /// Paragraph count at the last summary refresh attempt; `0` before any attempt.
     #[serde(default)]
     pub summary_at: usize,
+    /// Saved snippets for later insertion, separate from the in-progress composer draft.
+    #[serde(default)]
+    pub drafts: Vec<String>,
     pub created_at: f64,
     pub updated_at: f64,
 }
@@ -33,6 +38,7 @@ impl Story {
             paragraphs: Vec::new(),
             summary: String::new(),
             summary_at: 0,
+            drafts: Vec::new(),
             created_at: now_ms,
             updated_at: now_ms,
         }
@@ -267,6 +273,7 @@ mod tests {
         Story::new(
             StoryInfo {
                 title: "The Locked Room".to_string(),
+                author: String::new(),
                 genre: "Mystery".to_string(),
                 premise: "A detective investigates a room nobody entered.".to_string(),
                 characters: vec!["Mara".to_string(), "Ives".to_string()],
@@ -333,6 +340,8 @@ mod tests {
         let story: Story = serde_json::from_str(legacy).expect("legacy payload");
         assert_eq!(story.summary_at, 0);
         assert_eq!(story.paragraphs, vec!["text".to_string()]);
+        assert!(story.info.author.is_empty());
+        assert!(story.drafts.is_empty());
     }
 
     #[test]

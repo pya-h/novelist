@@ -218,6 +218,7 @@ mod tests {
     fn info() -> StoryInfo {
         StoryInfo {
             title: "The Locked Room".to_string(),
+            author: String::new(),
             genre: "Mystery".to_string(),
             premise: "A detective investigates a sealed room.".to_string(),
             characters: vec!["Mara".to_string(), "Ives".to_string()],

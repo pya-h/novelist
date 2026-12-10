@@ -48,6 +48,18 @@ enum SuggestState {
     },
 }
 
+fn confirm_replace_draft() -> bool {
+    web_sys::window()
+        .and_then(|window| {
+            window
+                .confirm_with_message(
+                    "Replace the current input with this draft? Choose Cancel to keep it.",
+                )
+                .ok()
+        })
+        .unwrap_or(false)
+}
+
 async fn copy_text(text: &str) -> bool {
     let Some(window) = web_sys::window() else {
         return false;
@@ -313,21 +325,142 @@ pub fn writer(props: &WriterProps) -> Html {
         }
     };
 
-    let on_add = {
+    let editing_index = use_state(|| None::<usize>);
+    let draft_before_edit = use_state(String::new);
+    let drafts_open = use_state(|| false);
+    let composer_ref = use_node_ref();
+
+    let submit_composer = {
         let append = append_paragraph.clone();
+        let draft_failed = draft_failed.clone();
+        let snapshot = props.story.clone();
+        let suggestions = suggestions.clone();
+        let on_update = props.on_update.clone();
+        let story_id = props.story.id.clone();
         let draft = draft.clone();
-        Callback::from(move |_| append((*draft).clone()))
+        let editing_index = editing_index.clone();
+        let draft_before_edit = draft_before_edit.clone();
+        move |text: String| {
+            let trimmed = text.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+
+            let Some(index) = *editing_index else {
+                append(trimmed);
+                return;
+            };
+
+            let mut story = snapshot.clone();
+            let mut replaced = false;
+            if let Some(paragraph) = story.paragraphs.get_mut(index) {
+                *paragraph = trimmed;
+                story.touch(now_ms());
+                replaced = true;
+            }
+            if replaced {
+                suggestions.set(SuggestState::Loading);
+                on_update.emit(story);
+            }
+
+            let restored_draft = (*draft_before_edit).clone();
+            draft_failed.set(store::save_draft(&story_id, &restored_draft).is_err());
+            draft.set(restored_draft);
+            editing_index.set(None);
+        }
+    };
+
+    let on_add = {
+        let submit = submit_composer.clone();
+        let draft = draft.clone();
+        Callback::from(move |_| submit((*draft).clone()))
     };
 
     let on_keydown = {
-        let append = append_paragraph.clone();
+        let submit = submit_composer.clone();
         let draft = draft.clone();
         Callback::from(move |e: KeyboardEvent| {
             if e.key() == "Enter" && (e.ctrl_key() || e.meta_key()) {
                 e.prevent_default();
-                append((*draft).clone());
+                submit((*draft).clone());
             }
         })
+    };
+
+    let on_edit = {
+        let draft = draft.clone();
+        let draft_failed = draft_failed.clone();
+        let story_id = props.story.id.clone();
+        let editing_index = editing_index.clone();
+        let draft_before_edit = draft_before_edit.clone();
+        let composer_ref = composer_ref.clone();
+        Callback::from(move |(index, paragraph): (usize, String)| {
+            if (*editing_index).is_none() {
+                draft_before_edit.set((*draft).clone());
+            }
+            editing_index.set(Some(index));
+            draft.set(paragraph.clone());
+            draft_failed.set(store::save_draft(&story_id, &paragraph).is_err());
+            if let Some(area) = composer_ref.cast::<HtmlTextAreaElement>() {
+                let _ = area.focus();
+                area.scroll_into_view();
+            }
+        })
+    };
+
+    let on_cancel_edit = {
+        let draft = draft.clone();
+        let draft_failed = draft_failed.clone();
+        let story_id = props.story.id.clone();
+        let editing_index = editing_index.clone();
+        let draft_before_edit = draft_before_edit.clone();
+        Callback::from(move |_| {
+            let restored_draft = (*draft_before_edit).clone();
+            draft_failed.set(store::save_draft(&story_id, &restored_draft).is_err());
+            draft.set(restored_draft);
+            editing_index.set(None);
+        })
+    };
+
+    let on_save_draft = {
+        let draft = draft.clone();
+        let draft_failed = draft_failed.clone();
+        let snapshot = props.story.clone();
+        let on_update = props.on_update.clone();
+        let story_id = props.story.id.clone();
+        Callback::from(move |_| {
+            let saved_draft = (*draft).clone();
+            if saved_draft.trim().is_empty() {
+                return;
+            }
+            let mut story = snapshot.clone();
+            story.drafts.push(saved_draft);
+            on_update.emit(story);
+            draft_failed.set(store::save_draft(&story_id, "").is_err());
+            draft.set(String::new());
+        })
+    };
+
+    let on_insert_draft = {
+        let draft = draft.clone();
+        let draft_failed = draft_failed.clone();
+        let story_id = props.story.id.clone();
+        let composer_ref = composer_ref.clone();
+        Callback::from(move |saved_draft: String| {
+            if !draft.trim().is_empty() && !confirm_replace_draft() {
+                return;
+            }
+            draft_failed.set(store::save_draft(&story_id, &saved_draft).is_err());
+            draft.set(saved_draft);
+            if let Some(area) = composer_ref.cast::<HtmlTextAreaElement>() {
+                let _ = area.focus();
+            }
+        })
+    };
+
+    let on_toggle_drafts = {
+        let drafts_open = drafts_open.clone();
+        Callback::from(move |_| drafts_open.set(!*drafts_open))
     };
 
     let on_regenerate = {
@@ -452,39 +585,137 @@ pub fn writer(props: &WriterProps) -> Html {
                                 <p>{ "Start with a small moment. The story only has to begin once." }</p>
                             </div>
                         } else {
-                            { for props.story.paragraphs.iter().map(|p| html! {
-                                <p class="paragraph" dir={text_direction(p)}>{ p }</p>
+                            { for props.story.paragraphs.iter().enumerate().map(|(i, paragraph)| {
+                                let paragraph_text = paragraph.clone();
+                                let on_edit_paragraph = on_edit.clone();
+                                let editing = *editing_index == Some(i);
+                                html! {
+                                    <p
+                                        class={classes!("paragraph", editing.then_some("editing"))}
+                                        dir={text_direction(paragraph)}
+                                    >
+                                        { paragraph.clone() }
+                                        <button
+                                            type="button"
+                                            class="paragraph-edit"
+                                            aria-label={format!("Edit paragraph {}", i + 1)}
+                                            title="Edit this paragraph"
+                                            onclick={Callback::from(move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                on_edit_paragraph.emit((i, paragraph_text.clone()));
+                                            })}
+                                        >
+                                            <span aria-hidden="true">{ "✎" }</span>
+                                            <span class="paragraph-edit-label">{ "Edit" }</span>
+                                        </button>
+                                    </p>
+                                }
                             }) }
                         }
                     </section>
 
-                    <section class="composer">
+                    if let SuggestState::Streaming { reasoning, .. } = &*suggestions {
+                        if !reasoning.is_empty() {
+                            <ReasoningPanel reasoning={reasoning.clone()} />
+                        }
+                    }
+
+                    <section class={classes!("composer", (*editing_index).is_some().then_some("editing"))}>
                         <div class="composer-head">
-                            <label for="composer-box">{ "Write the next paragraph" }</label>
+                            <label for="composer-box">
+                                { if (*editing_index).is_some() { "Edit paragraph" } else { "Write the next paragraph" } }
+                            </label>
                             <span class="word-hint">{ format!("{} words", draft.split_whitespace().count()) }</span>
                         </div>
                         <textarea
                             id="composer-box"
+                            ref={composer_ref}
                             rows={6}
-                            placeholder="Continue the story…"
+                            placeholder={if (*editing_index).is_some() { "Edit this paragraph…" } else { "Continue the story…" }}
                             dir={composer_dir}
                             value={(*draft).clone()}
                             oninput={on_draft}
                             onkeydown={on_keydown}
                         />
                         <div class="composer-footer">
-                            <p class="hint shortcut-hint">
-                                { "Ctrl/⌘ + Enter to add · drafts save automatically" }
-                            </p>
+                            <div class="composer-secondary">
+                                <button
+                                    type="button"
+                                    class="btn ghost small draft-button"
+                                    title="Save current text as a draft and clear the input"
+                                    onclick={on_save_draft}
+                                    disabled={draft.trim().is_empty()}
+                                >
+                                    { "Draft" }
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn ghost small drafts-toggle"
+                                    title="Show drafts saved for this story"
+                                    onclick={on_toggle_drafts}
+                                    aria-expanded={if *drafts_open { "true" } else { "false" }}
+                                >
+                                    { format!("Drafts ({})", props.story.drafts.len()) }
+                                </button>
+                                if (*editing_index).is_some() {
+                                    <button
+                                        type="button"
+                                        class="btn ghost small cancel-edit"
+                                        onclick={on_cancel_edit}
+                                    >
+                                        { "Cancel edit" }
+                                    </button>
+                                }
+                            </div>
                             <button
                                 class="btn primary"
                                 onclick={on_add}
                                 disabled={draft.trim().is_empty()}
                             >
-                                { "Add paragraph" }
-                                <span aria-hidden="true">{ "→" }</span>
+                                { if (*editing_index).is_some() { "Update paragraph" } else { "Add paragraph" } }
+                                <span aria-hidden="true">{ if (*editing_index).is_some() { "✓" } else { "→" } }</span>
                             </button>
                         </div>
+                        <p class="hint shortcut-hint">
+                            { if (*editing_index).is_some() {
+                                "Ctrl/⌘ + Enter to update · Cancel edit restores what you were writing"
+                            } else {
+                                "Ctrl/⌘ + Enter to add · Draft saves for later · in-progress text saves automatically"
+                            } }
+                        </p>
+
+                        if *drafts_open {
+                            <section class="drafts-panel" aria-label="Saved drafts">
+                                <div class="drafts-head">
+                                    <h3>{ "Drafts for this story" }</h3>
+                                    <span>{ format!("{} saved", props.story.drafts.len()) }</span>
+                                </div>
+                                if props.story.drafts.is_empty() {
+                                    <p class="hint">{ "No saved drafts. Write something, then choose Draft." }</p>
+                                } else {
+                                    <ul class="drafts-list">
+                                        { for props.story.drafts.iter().enumerate().map(|(i, saved_draft)| {
+                                            let saved_draft = saved_draft.clone();
+                                            let value = saved_draft.clone();
+                                            let on_insert_draft = on_insert_draft.clone();
+                                            html! {
+                                                <li key={i}>
+                                                    <button
+                                                        type="button"
+                                                        class="draft-item"
+                                                        dir={text_direction(&saved_draft)}
+                                                        title="Insert this draft into the input"
+                                                        onclick={Callback::from(move |_| on_insert_draft.emit(value.clone()))}
+                                                    >
+                                                        { saved_draft }
+                                                    </button>
+                                                </li>
+                                            }
+                                        }) }
+                                    </ul>
+                                }
+                            </section>
+                        }
                     </section>
                 </div>
 
@@ -493,11 +724,10 @@ pub fn writer(props: &WriterProps) -> Html {
                         SuggestState::Loading => html! {
                             <WaitingPanel count={clamp_suggestions(props.settings.num_suggestions)} />
                         },
-                        SuggestState::Streaming { items, partial, reasoning } => html! {
+                        SuggestState::Streaming { items, partial, .. } => html! {
                             <StreamingList
                                 items={items.clone()}
                                 partial={partial.clone()}
-                                reasoning={reasoning.clone()}
                                 count={clamp_suggestions(props.settings.num_suggestions)}
                             />
                         },
@@ -768,10 +998,40 @@ fn waiting_panel(props: &WaitingProps) -> Html {
 }
 
 #[derive(Properties, PartialEq)]
+struct ReasoningPanelProps {
+    reasoning: String,
+}
+
+#[function_component(ReasoningPanel)]
+fn reasoning_panel(props: &ReasoningPanelProps) -> Html {
+    let body_ref = use_node_ref();
+    {
+        let body_ref = body_ref.clone();
+        let reasoning = props.reasoning.clone();
+        use_effect_with(reasoning, move |_| {
+            if let Some(body) = body_ref.cast::<web_sys::Element>() {
+                body.set_scroll_top(body.scroll_height());
+            }
+            move || {}
+        });
+    }
+
+    html! {
+        <details class="reasoning reasoning-dock" open=true>
+            <summary>
+                <span class="reasoning-dot" aria-hidden="true"></span>
+                { "AI thinking" }
+                <span class="reasoning-live">{ "streaming" }</span>
+            </summary>
+            <div class="reasoning-text" ref={body_ref}>{ props.reasoning.clone() }</div>
+        </details>
+    }
+}
+
+#[derive(Properties, PartialEq)]
 struct StreamingProps {
     items: Vec<String>,
     partial: Option<String>,
-    reasoning: String,
     count: usize,
 }
 
@@ -785,16 +1045,6 @@ fn streaming_list(props: &StreamingProps) -> Html {
                 <span class="badge">{ "AI" }</span>
                 <span class="streaming-live" aria-hidden="true"></span>
             </div>
-
-            if !props.reasoning.is_empty() {
-                <details class="reasoning" open=true>
-                    <summary>
-                        <span class="reasoning-dot" aria-hidden="true"></span>
-                        { "The model is thinking" }
-                    </summary>
-                    <p class="reasoning-text">{ props.reasoning.clone() }</p>
-                </details>
-            }
 
             if nothing_yet {
                 <div class="waiting-status">

@@ -234,6 +234,7 @@ mod tests {
         let mut story = Story::new(
             StoryInfo {
                 title: "The Locked Room!".to_string(),
+                author: String::new(),
                 genre: "Mystery".to_string(),
                 premise: "A detective <investigates> & waits.".to_string(),
                 characters: vec!["Mara".to_string()],

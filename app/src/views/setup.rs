@@ -24,6 +24,7 @@ pub struct SetupProps {
 #[function_component(Setup)]
 pub fn setup(props: &SetupProps) -> Html {
     let title = use_state(String::new);
+    let author = use_state(String::new);
     let genre = use_state(String::new);
     let premise = use_state(String::new);
     let tone = use_state(|| TONES[0].to_string());
@@ -31,6 +32,7 @@ pub fn setup(props: &SetupProps) -> Html {
     let new_character = use_state(String::new);
 
     let on_title = input_callback(&title);
+    let on_author = input_callback(&author);
     let on_premise = textarea_callback(&premise);
     let on_genre_chip = {
         let genre = genre.clone();
@@ -86,6 +88,7 @@ pub fn setup(props: &SetupProps) -> Html {
 
     let on_submit = {
         let title = title.clone();
+        let author = author.clone();
         let genre = genre.clone();
         let premise = premise.clone();
         let tone = tone.clone();
@@ -95,6 +98,7 @@ pub fn setup(props: &SetupProps) -> Html {
             e.prevent_default();
             on_create.emit(StoryInfo {
                 title: (*title).trim().to_string(),
+                author: (*author).trim().to_string(),
                 genre: (*genre).clone(),
                 premise: (*premise).trim().to_string(),
                 characters: (*characters).clone(),
@@ -122,6 +126,16 @@ pub fn setup(props: &SetupProps) -> Html {
                         placeholder="e.g. The Locked Room"
                         value={(*title).clone()}
                         oninput={on_title}
+                    />
+                </div>
+
+                <div class="field">
+                    <label for="setup-author">{ "Author name" }</label>
+                    <input
+                        id="setup-author"
+                        placeholder="e.g. AuthorName"
+                        value={(*author).clone()}
+                        oninput={on_author}
                     />
                 </div>
 
