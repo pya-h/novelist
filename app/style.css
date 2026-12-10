@@ -1,132 +1,368 @@
+/* Baseline styles for every view — the full redesign lands in Phase 4. */
+:root {
+    --bg: #f6f4ef;
+    --surface: #ffffff;
+    --surface-2: #f1efe8;
+    --border: #ddd8cc;
+    --text: #2b2a26;
+    --text-dim: #6f6b60;
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --danger: #b91c1c;
+    --radius: 10px;
+}
+
+* {
+    box-sizing: border-box;
+}
+
 body {
-    font-family: 'Inter', 'Segoe UI', Arial, sans-serif;
-    background: linear-gradient(120deg, #f8fafc 0%, #e0e7ef 100%);
     margin: 0;
-    padding: 0;
     min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+    line-height: 1.55;
 }
 
-.container {
-    max-width: 700px;
-    margin: 2.5em auto;
-    background: #fff;
-    border-radius: 18px;
-    box-shadow: 0 6px 32px 0 rgba(60, 72, 88, 0.13), 0 1.5px 4px 0 rgba(60, 72, 88, 0.07);
-    padding: 2.5em 2em 2em 2em;
+.app {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 3rem;
+}
+
+/* --- Top bar --- */
+.topbar {
     display: flex;
-    flex-direction: column;
-    gap: 2em;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
 }
 
-h1 {
-    color: #2d3748;
-    font-size: 2.5em;
+.brand {
+    font-size: 1.5rem;
     font-weight: 800;
-    letter-spacing: -1px;
-    margin-bottom: 0.5em;
-}
-h2, h3 {
-    color: #3b4252;
-    font-weight: 700;
-    margin-top: 1.5em;
-    margin-bottom: 0.5em;
+    letter-spacing: -0.02em;
+    margin: 0;
+    flex: 1;
+    text-align: center;
 }
 
-form, .story-form {
+.topbar .brand:first-child {
+    text-align: left;
+}
+
+.spacer {
+    flex: 1;
+    min-width: 3rem;
+}
+
+/* --- Buttons --- */
+.btn {
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0.55rem 1.1rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--surface-2);
+    color: var(--text);
+    transition: background 0.15s ease, transform 0.1s ease;
+}
+
+.btn:hover {
+    background: var(--border);
+}
+
+.btn:active {
+    transform: translateY(1px);
+}
+
+.btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.btn.primary {
+    background: var(--accent);
+    color: #fff;
+}
+
+.btn.primary:hover {
+    background: var(--accent-hover);
+}
+
+.btn.ghost {
+    background: transparent;
+    border-color: var(--border);
+}
+
+.btn.ghost:hover {
+    background: var(--surface-2);
+}
+
+.btn.danger {
+    color: var(--danger);
+}
+
+.btn.danger.ghost:hover {
+    background: #fdecec;
+    border-color: #f3c6c6;
+}
+
+/* --- Library --- */
+.card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 1rem;
+}
+
+.card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1rem 1.1rem;
     display: flex;
     flex-direction: column;
-    gap: 1.2em;
-    background: #f7fafc;
-    border-radius: 12px;
-    padding: 1.5em 1em;
-    box-shadow: 0 1px 4px 0 rgba(60, 72, 88, 0.07);
-}
-label {
-    font-weight: 600;
-    color: #4a5568;
-    margin-bottom: 0.3em;
-}
-input, textarea {
-    border: 1.5px solid #cbd5e1;
-    border-radius: 6px;
-    padding: 0.7em 1em;
-    font-size: 1.1em;
-    background: #f9fafb;
-    transition: border 0.2s;
-}
-input:focus, textarea:focus {
-    border: 1.5px solid #7f9cf5;
-    outline: none;
-    background: #fff;
-}
-textarea {
-    width: 100%;
-    min-height: 90px;
-    resize: vertical;
-    font-family: inherit;
-    margin-bottom: 0.5em;
-}
-
-button {
-    background: linear-gradient(90deg, #6366f1 0%, #60a5fa 100%);
-    color: #fff;
-    border: none;
-    border-radius: 6px;
-    padding: 0.7em 1.5em;
+    gap: 0.5rem;
     cursor: pointer;
-    font-size: 1.1em;
+    transition: box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.card:hover {
+    box-shadow: 0 6px 20px rgba(43, 42, 38, 0.1);
+    transform: translateY(-2px);
+}
+
+.card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.card-title {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+
+.card-head .btn {
+    padding: 0.2rem 0.6rem;
+    font-size: 0.8rem;
+    flex-shrink: 0;
+}
+
+.card-premise {
+    margin: 0;
+    color: var(--text-dim);
+    font-size: 0.9rem;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.card-meta {
+    display: flex;
+    justify-content: space-between;
+    color: var(--text-dim);
+    font-size: 0.8rem;
+    margin-top: auto;
+    padding-top: 0.4rem;
+    border-top: 1px dashed var(--border);
+}
+
+.empty-state {
+    text-align: center;
+    padding: 4rem 1rem;
+    color: var(--text-dim);
+}
+
+.empty-title {
+    font-size: 1.15rem;
     font-weight: 600;
-    box-shadow: 0 2px 8px 0 rgba(99, 102, 241, 0.08);
-    transition: background 0.2s, box-shadow 0.2s;
-}
-button:hover {
-    background: linear-gradient(90deg, #4f46e5 0%, #2563eb 100%);
-    box-shadow: 0 4px 16px 0 rgba(99, 102, 241, 0.13);
+    color: var(--text);
 }
 
-.story-card {
-    background: #f1f5f9;
-    border-radius: 10px;
-    padding: 1.2em 1em;
-    margin-bottom: 1.2em;
-    box-shadow: 0 1px 4px 0 rgba(60, 72, 88, 0.07);
+/* --- Chips --- */
+.chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.4rem;
 }
 
-ul {
-    list-style: none;
-    padding: 0;
-    margin: 0;
+.chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.3rem 0.85rem;
+    font-size: 0.85rem;
+    cursor: pointer;
+    color: var(--text);
+    transition: background 0.15s ease, border-color 0.15s ease;
 }
-ul li {
-    margin-bottom: 0.7em;
+
+.chip.static {
+    cursor: default;
 }
-ul li button {
+
+.chip:hover:not(.static) {
+    border-color: var(--accent);
+}
+
+.chip.selected {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+.chip.removable {
+    padding-right: 0.35rem;
+}
+
+.chip-x {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 0.25rem;
+    border-radius: 50%;
+}
+
+.chip-x:hover {
+    background: rgba(0, 0, 0, 0.12);
+}
+
+/* --- Forms --- */
+.setup-form {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    max-width: 620px;
+    margin: 0 auto;
+}
+
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.field label,
+.composer label {
+    font-weight: 600;
+    font-size: 0.9rem;
+}
+
+input,
+textarea,
+select {
+    font: inherit;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.6rem 0.8rem;
     width: 100%;
-    text-align: left;
-    background: #e0e7ef;
-    color: #2d3748;
-    font-size: 1em;
-    font-weight: 500;
-    border-radius: 6px;
-    padding: 0.7em 1em;
-    box-shadow: none;
-    margin: 0;
-    transition: background 0.2s;
-}
-ul li button:hover {
-    background: #c7d2fe;
-    color: #3730a3;
+    transition: border-color 0.15s ease;
 }
 
-@media (max-width: 600px) {
-    .container {
-        padding: 1em 0.3em;
-        max-width: 98vw;
+input:focus,
+textarea:focus,
+select:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+textarea {
+    resize: vertical;
+    min-height: 90px;
+}
+
+.input-add {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.input-add input {
+    flex: 1;
+}
+
+.form-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.75rem;
+}
+
+/* --- Writer --- */
+.writer-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    color: var(--text-dim);
+    font-size: 0.85rem;
+    margin-bottom: 1rem;
+}
+
+.writer-premise {
+    background: var(--surface-2);
+    border-left: 3px solid var(--accent);
+    margin: 0 0 1.25rem;
+    padding: 0.6rem 0.9rem;
+    border-radius: 0 8px 8px 0;
+    color: var(--text-dim);
+    font-size: 0.92rem;
+}
+
+.reading {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.5rem 1.75rem;
+    margin-bottom: 1.25rem;
+    min-height: 120px;
+}
+
+.paragraph {
+    font-family: Georgia, "Iowan Old Style", Palatino, serif;
+    font-size: 1.05rem;
+    margin: 0 0 1rem;
+}
+
+.paragraph:last-child {
+    margin-bottom: 0;
+}
+
+.composer {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.25rem 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+@media (max-width: 640px) {
+    .app {
+        padding: 1rem 0.75rem 2rem;
     }
-    h1 {
-        font-size: 2em;
-    }
-    h2, h3 {
-        font-size: 1.1em;
+
+    .reading,
+    .composer,
+    .setup-form {
+        padding: 1rem;
     }
 }
