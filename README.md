@@ -19,10 +19,11 @@ own key in Settings.
 - **Guided setup:** title, author name, eight genre chips, premise, character names
   (including Enter-to-add), and tone.
 - **Writer:** serif reading column, paragraph composer, per-story in-progress draft,
-  word counts, story context, rolling-summary status, and accept / copy / regenerate
-  suggestions. **Ctrl+Enter** (or **Cmd+Enter**) adds a paragraph. Any existing
-  paragraph can be loaded for in-place editing; submitting replaces it and restores
-  whatever was already in progress. An ambient background, live waiting phrases with an
+  word counts, story context, a rolling-summary failure notice, and accept / copy /
+  regenerate suggestions. **Ctrl+Enter** (or **Cmd+Enter**) adds a paragraph. Any
+  existing paragraph can be loaded for in-place editing; submitting replaces it and
+  restores whatever was already in progress, and an edit in progress survives a
+  reload. An ambient background, live waiting phrases with an
   elapsed clock, and an in-page **Options** panel keep the writing session comfortable.
   Paragraphs (and the composer) auto-detect **LTR / RTL** from their first strong
   character, so Persian, Arabic, Hebrew and Urdu books render correctly.
@@ -44,13 +45,16 @@ own key in Settings.
   lazy rolling summary after `CONTEXT_CHAR_LIMIT`, refreshed every fourth accepted
   paragraph. Failed refreshes keep the previous summary and pace retries; they do not erase
   already learned context.
-- **Persistence:** namespaced localStorage keys, ~800 ms debounced autosave, autosave
-  **Saved / Saving / Save failed** indicator, page-hide flush, draft recovery, corrupt
-  payload recovery, stale-response protection, and orphaned-draft cleanup.
+- **Persistence:** namespaced localStorage keys, stories written on every change
+  (never per keystroke), **Saved / Save failed** indicator, draft recovery, and
+  orphaned-draft cleanup. A saved library that no longer decodes whole is preserved
+  under a backup key while the readable stories still load, and a second open tab
+  adopts saves made in the first instead of overwriting them.
 - **Theme & reading preferences:** **Auto / Light / Dark**, plus text size, serif/sans
-  typeface, line spacing, and page width. All are applied instantly, remembered locally,
-  and also editable from the writer's Options panel. Warm parchment + ink light theme and
-  warm dark theme share semantic tokens.
+  typeface, line spacing, and page width. All are applied instantly and remembered
+  locally; the reading preferences are also editable from the writer's Options panel
+  (theme itself lives in Settings and the library's theme toggle). Warm parchment +
+  ink light theme and warm dark theme share semantic tokens.
 - **Motion & accessibility:** view transitions, card/suggestion entrance, hover/press
   feedback, shimmer, autosave pulse; keyboard access; visible focus; responsive layout;
   `prefers-reduced-motion` disables animation and transitions. No remote fonts or assets.
@@ -63,9 +67,10 @@ own key in Settings.
   rate limits, and request-id protection. Numeric counts are clamped.
 - **Export:** every library card can download the story as **Markdown** or open a
   print-ready page for **PDF** (the browser's print dialog → *Save as PDF*, which keeps
-  RTL text and fonts correct). Book printing starts with a separate title page — title
-  plus `By {author}` — then uses conventional paragraph indentation, orphan/widow
-  control, justification/hyphenation, and page-aware spacing on the story page.
+  RTL text and fonts correct). Book printing declares the story's language, starts
+  with a separate title page — title plus `By {author}` — then lists genre, tone and
+  characters and uses conventional paragraph indentation, orphan/widow control,
+  justification/hyphenation, and page-aware spacing on the story page.
 
 The current theme and story text are kept in localStorage. **An API key, when supplied,
 also stays in localStorage** and is sent only to the provider base URL you configure; it is
@@ -131,6 +136,14 @@ fetches the provider's catalogue and caches it locally. A test connection sends 
   context but provider quality, rate limits, and model mistakes still matter.
 - Print-to-PDF depends on the browser's print dialog; a blocked pop-up is reported and can
   be allowed. Markdown export always works.
+- **Open one tab per library.** A second tab adopts the first tab's saves, so the
+  last change wins; writing the same story in two tabs at once can still lose the
+  earlier tab's in-flight edit.
+- Superseded AI streams are ignored when they finish, not aborted mid-flight, so a
+  quick Regenerate can spend a little extra provider quota on the abandoned reply.
+- The model picker's options are Tab-reachable buttons (Escape closes it); arrow-key
+  navigation inside the list is not implemented yet. The writer Options number fields
+  clamp while typing — for precise multi-digit entry, use Settings.
 - Not implemented: rich text, paragraph reordering, duplicate/rename,
   accounts, cloud sync, backend key custody, or CI on a remote.
 
@@ -170,5 +183,6 @@ Run from `app/`.
   offline suggestions; autosave; theme; reduced motion; light/dark; desktop/mobile;
   horizontal-overflow checks; console-error checks; RTL paragraphs and composer; the
   writer Options panel and persisted appearance; the model picker, cached lists, and
-  status indicator; Markdown download; print/PDF window; and SSE streaming plus reasoning
-  display against a mock OpenAI-compatible provider
+  status indicator; Markdown download; print/PDF window; SSE streaming plus reasoning
+  display against a mock OpenAI-compatible provider; paragraph edit surviving a reload;
+  premise/reading-page alignment; and corruption salvage of the stored library
