@@ -4,34 +4,34 @@ use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
-pub struct StoryInfo {
-    pub title: String,
+pub(crate) struct StoryInfo {
+    pub(crate) title: String,
     #[serde(default)]
-    pub author: String,
-    pub genre: String,
-    pub premise: String,
-    pub characters: Vec<String>,
-    pub tone: String,
+    pub(crate) author: String,
+    pub(crate) genre: String,
+    pub(crate) premise: String,
+    pub(crate) characters: Vec<String>,
+    pub(crate) tone: String,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
-pub struct Story {
-    pub id: String,
-    pub info: StoryInfo,
-    pub paragraphs: Vec<String>,
-    pub summary: String,
+pub(crate) struct Story {
+    pub(crate) id: String,
+    pub(crate) info: StoryInfo,
+    pub(crate) paragraphs: Vec<String>,
+    pub(crate) summary: String,
     /// Paragraph count at the last summary refresh attempt; `0` before any attempt.
     #[serde(default)]
-    pub summary_at: usize,
+    pub(crate) summary_at: usize,
     /// Saved snippets for later insertion, separate from the in-progress composer draft.
     #[serde(default)]
-    pub drafts: Vec<String>,
-    pub created_at: f64,
-    pub updated_at: f64,
+    pub(crate) drafts: Vec<String>,
+    pub(crate) created_at: f64,
+    pub(crate) updated_at: f64,
 }
 
 impl Story {
-    pub fn new(info: StoryInfo, now_ms: f64) -> Self {
+    pub(crate) fn new(info: StoryInfo, now_ms: f64) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
         let serial = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         // the per-session serial alone would repeat a same-millisecond id after
@@ -49,40 +49,40 @@ impl Story {
         }
     }
 
-    pub fn word_count(&self) -> usize {
+    pub(crate) fn word_count(&self) -> usize {
         self.paragraphs
             .iter()
             .flat_map(|p| p.split_whitespace())
             .count()
     }
 
-    pub fn touch(&mut self, now_ms: f64) {
+    pub(crate) fn touch(&mut self, now_ms: f64) {
         self.updated_at = now_ms;
     }
 }
 
 /// The largest suggestion count the settings UI offers; the offline engine is
 /// guaranteed to fill it, so the writer can always ask for the maximum.
-pub const MAX_SUGGESTIONS: usize = 8;
-pub const MIN_SUGGESTIONS: usize = 1;
+pub(crate) const MAX_SUGGESTIONS: usize = 8;
+pub(crate) const MIN_SUGGESTIONS: usize = 1;
 
-pub fn clamp_suggestions(count: usize) -> usize {
+pub(crate) fn clamp_suggestions(count: usize) -> usize {
     count.clamp(MIN_SUGGESTIONS, MAX_SUGGESTIONS)
 }
 
 /// Step offered by the word-range inputs in Settings and the writer tools.
-pub const WORD_STEP: u32 = 10;
+pub(crate) const WORD_STEP: u32 = 10;
 
-pub const DEFAULT_MIN_WORDS: u32 = 100;
-pub const DEFAULT_MAX_WORDS: u32 = 200;
-pub const MIN_WORDS_FLOOR: u32 = 20;
-pub const MIN_WORDS_CEIL: u32 = 400;
-pub const MAX_WORDS_CEIL: u32 = 600;
+pub(crate) const DEFAULT_MIN_WORDS: u32 = 100;
+pub(crate) const DEFAULT_MAX_WORDS: u32 = 200;
+pub(crate) const MIN_WORDS_FLOOR: u32 = 20;
+pub(crate) const MIN_WORDS_CEIL: u32 = 400;
+pub(crate) const MAX_WORDS_CEIL: u32 = 600;
 /// The longest option must stay usable even at the shortest floor.
-pub const MIN_WORD_RANGE_GAP: u32 = 20;
+pub(crate) const MIN_WORD_RANGE_GAP: u32 = 20;
 
 /// Writing styles offered for AI suggestions, as `(id, label)`.
-pub const STYLES: [(&str, &str); 5] = [
+pub(crate) const STYLES: [(&str, &str); 5] = [
     ("match", "Match the book"),
     ("formal", "Formal"),
     ("conversational", "Conversational"),
@@ -90,7 +90,7 @@ pub const STYLES: [(&str, &str); 5] = [
     ("terse", "Terse"),
 ];
 
-pub fn style_label(id: &str) -> &'static str {
+pub(crate) fn style_label(id: &str) -> &'static str {
     STYLES
         .iter()
         .find(|(style, _)| *style == id)
@@ -98,7 +98,7 @@ pub fn style_label(id: &str) -> &'static str {
         .unwrap_or(STYLES[0].1)
 }
 
-pub fn sanitize_style(id: &str) -> String {
+pub(crate) fn sanitize_style(id: &str) -> String {
     let normalized = id.trim().to_lowercase();
     STYLES
         .iter()
@@ -120,27 +120,27 @@ fn default_style() -> String {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
-pub struct Settings {
-    pub preset: String,
-    pub base_url: String,
-    pub api_key: String,
-    pub model: String,
-    pub num_suggestions: usize,
+pub(crate) struct Settings {
+    pub(crate) preset: String,
+    pub(crate) base_url: String,
+    pub(crate) api_key: String,
+    pub(crate) model: String,
+    pub(crate) num_suggestions: usize,
     /// The shortest suggestion the AI is asked for.
     #[serde(default = "default_min_words")]
-    pub min_words: u32,
+    pub(crate) min_words: u32,
     /// The longest suggestion the AI is asked for.
     #[serde(default = "default_max_words")]
-    pub max_words: u32,
+    pub(crate) max_words: u32,
     /// One of `STYLES`; tunes the voice the AI writes in.
     #[serde(default = "default_style")]
-    pub style: String,
+    pub(crate) style: String,
 }
 
 impl Settings {
     /// A stored payload may predate a bound or be hand-edited; only the range
     /// the UI offers is meaningful everywhere else.
-    pub fn sanitized(mut self) -> Self {
+    pub(crate) fn sanitized(mut self) -> Self {
         self.num_suggestions = clamp_suggestions(self.num_suggestions);
         self.style = sanitize_style(&self.style);
         self.min_words = self.min_words.clamp(MIN_WORDS_FLOOR, MIN_WORDS_CEIL);
@@ -174,24 +174,24 @@ impl Default for Settings {
 /// instantly, mid-writing, without touching provider configuration.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
-pub struct Appearance {
+pub(crate) struct Appearance {
     /// `sm` | `md` | `lg` | `xl`
-    pub font_size: String,
+    pub(crate) font_size: String,
     /// `serif` | `sans`
-    pub font_family: String,
+    pub(crate) font_family: String,
     /// `compact` | `normal` | `airy`
-    pub line_height: String,
+    pub(crate) line_height: String,
     /// `narrow` | `normal` | `wide`
-    pub reading_width: String,
+    pub(crate) reading_width: String,
 }
 
-pub const FONT_SIZES: [&str; 4] = ["sm", "md", "lg", "xl"];
-pub const FONT_FAMILIES: [&str; 2] = ["serif", "sans"];
-pub const LINE_HEIGHTS: [&str; 3] = ["compact", "normal", "airy"];
-pub const READING_WIDTHS: [&str; 3] = ["narrow", "normal", "wide"];
+pub(crate) const FONT_SIZES: [&str; 4] = ["sm", "md", "lg", "xl"];
+pub(crate) const FONT_FAMILIES: [&str; 2] = ["serif", "sans"];
+pub(crate) const LINE_HEIGHTS: [&str; 3] = ["compact", "normal", "airy"];
+pub(crate) const READING_WIDTHS: [&str; 3] = ["narrow", "normal", "wide"];
 
 impl Appearance {
-    pub fn sanitized(mut self) -> Self {
+    pub(crate) fn sanitized(mut self) -> Self {
         self.font_size = sanitize_choice(&self.font_size, &FONT_SIZES, "md");
         self.font_family = sanitize_choice(&self.font_family, &FONT_FAMILIES, "serif");
         self.line_height = sanitize_choice(&self.line_height, &LINE_HEIGHTS, "normal");
@@ -224,7 +224,7 @@ fn sanitize_choice(value: &str, allowed: &[&str], fallback: &str) -> String {
 /// `ltr`; Arabic-script letters (Persian, Urdu, Arabic) and Arabic-Indic
 /// digits win for `rtl`. Punctuation, symbols and ASCII digits are skipped
 /// because they carry no direction on their own.
-pub fn text_direction(text: &str) -> &'static str {
+pub(crate) fn text_direction(text: &str) -> &'static str {
     // Arabic-Indic digits are weak-direction like ASCII digits: they only
     // decide when no strong character follows them.
     let mut saw_arabic_digit = false;
@@ -269,12 +269,12 @@ fn is_rtl_char(ch: char) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as f64)
@@ -282,7 +282,7 @@ pub fn now_ms() -> f64 {
 }
 
 /// Formats how long ago the story was edited, for library cards.
-pub fn format_updated(now_ms: f64, updated_ms: f64) -> String {
+pub(crate) fn format_updated(now_ms: f64, updated_ms: f64) -> String {
     let seconds = (now_ms - updated_ms).max(0.0) as u64 / 1000;
     match seconds {
         0..=59 => "just now".to_string(),

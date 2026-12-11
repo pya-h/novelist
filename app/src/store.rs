@@ -1,23 +1,23 @@
 use crate::domain::{Appearance, Settings, Story};
 use serde::{Deserialize, Serialize};
 
-pub const STORIES_KEY: &str = "novelist:stories";
+pub(crate) const STORIES_KEY: &str = "novelist:stories";
 /// A stories payload that fails to decode is copied here before any write can
 /// replace the library, so a recoverable novel is never silently overwritten.
-pub const CORRUPT_STORIES_BACKUP_KEY: &str = "novelist:stories:corrupt-backup";
-pub const SETTINGS_KEY: &str = "novelist:settings";
-pub const THEME_KEY: &str = "novelist:theme";
-pub const APPEARANCE_KEY: &str = "novelist:appearance";
-pub const MODELS_CACHE_PREFIX: &str = "novelist:models:";
+pub(crate) const CORRUPT_STORIES_BACKUP_KEY: &str = "novelist:stories:corrupt-backup";
+pub(crate) const SETTINGS_KEY: &str = "novelist:settings";
+pub(crate) const THEME_KEY: &str = "novelist:theme";
+pub(crate) const APPEARANCE_KEY: &str = "novelist:appearance";
+pub(crate) const MODELS_CACHE_PREFIX: &str = "novelist:models:";
 
-pub fn encode_stories(stories: &[Story]) -> Result<String, serde_json::Error> {
+pub(crate) fn encode_stories(stories: &[Story]) -> Result<String, serde_json::Error> {
     serde_json::to_string(stories)
 }
 
 /// Tolerates missing or corrupt data. One story that no longer matches the
 /// schema must not poison the whole library, so a failed whole-array decode
 /// falls back to salvaging the stories that still parse.
-pub fn decode_stories(raw: &str) -> Vec<Story> {
+pub(crate) fn decode_stories(raw: &str) -> Vec<Story> {
     if let Ok(stories) = serde_json::from_str::<Vec<Story>>(raw) {
         return stories;
     }
@@ -31,21 +31,21 @@ pub fn decode_stories(raw: &str) -> Vec<Story> {
 }
 
 /// Whether a raw stories payload decodes as a whole array.
-pub fn stories_payload_is_intact(raw: &str) -> bool {
+pub(crate) fn stories_payload_is_intact(raw: &str) -> bool {
     serde_json::from_str::<Vec<Story>>(raw).is_ok()
 }
 
-pub fn encode_settings(settings: &Settings) -> Result<String, serde_json::Error> {
+pub(crate) fn encode_settings(settings: &Settings) -> Result<String, serde_json::Error> {
     serde_json::to_string(settings)
 }
 
-pub fn decode_settings(raw: Option<&str>) -> Settings {
+pub(crate) fn decode_settings(raw: Option<&str>) -> Settings {
     raw.and_then(|s| serde_json::from_str(s).ok())
         .map(Settings::sanitized)
         .unwrap_or_default()
 }
 
-pub fn decode_theme(raw: Option<&str>) -> String {
+pub(crate) fn decode_theme(raw: Option<&str>) -> String {
     match raw {
         Some("light") => "light".to_string(),
         Some("dark") => "dark".to_string(),
@@ -53,11 +53,11 @@ pub fn decode_theme(raw: Option<&str>) -> String {
     }
 }
 
-pub fn encode_appearance(appearance: &Appearance) -> Result<String, serde_json::Error> {
+pub(crate) fn encode_appearance(appearance: &Appearance) -> Result<String, serde_json::Error> {
     serde_json::to_string(appearance)
 }
 
-pub fn decode_appearance(raw: Option<&str>) -> Appearance {
+pub(crate) fn decode_appearance(raw: Option<&str>) -> Appearance {
     raw.and_then(|s| serde_json::from_str(s).ok())
         .map(Appearance::sanitized)
         .unwrap_or_default()
@@ -66,23 +66,23 @@ pub fn decode_appearance(raw: Option<&str>) -> Appearance {
 /// A provider's model list, cached so re-opening Settings does not require a
 /// network round-trip every time.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
-pub struct ModelCache {
-    pub fetched_at: f64,
-    pub models: Vec<String>,
+pub(crate) struct ModelCache {
+    pub(crate) fetched_at: f64,
+    pub(crate) models: Vec<String>,
 }
 
-pub fn models_cache_key(base_url: &str) -> String {
+pub(crate) fn models_cache_key(base_url: &str) -> String {
     format!(
         "{MODELS_CACHE_PREFIX}{}",
         base_url.trim().trim_end_matches('/')
     )
 }
 
-pub fn encode_models_cache(cache: &ModelCache) -> Result<String, serde_json::Error> {
+pub(crate) fn encode_models_cache(cache: &ModelCache) -> Result<String, serde_json::Error> {
     serde_json::to_string(cache)
 }
 
-pub fn decode_models_cache(raw: Option<&str>) -> Option<ModelCache> {
+pub(crate) fn decode_models_cache(raw: Option<&str>) -> Option<ModelCache> {
     let cache: ModelCache = raw.and_then(|s| serde_json::from_str(s).ok())?;
     if cache.models.is_empty() {
         None
@@ -93,7 +93,7 @@ pub fn decode_models_cache(raw: Option<&str>) -> Option<ModelCache> {
 
 const DRAFT_PREFIX: &str = "novelist:draft:";
 
-pub fn draft_key(story_id: &str) -> String {
+pub(crate) fn draft_key(story_id: &str) -> String {
     format!("{DRAFT_PREFIX}{story_id}")
 }
 
@@ -103,7 +103,7 @@ fn storage() -> Option<web_sys::Storage> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load_stories() -> Vec<Story> {
+pub(crate) fn load_stories() -> Vec<Story> {
     let Some(storage) = storage() else {
         return Vec::new();
     };
@@ -127,7 +127,7 @@ pub fn load_stories() -> Vec<Story> {
 /// The raw payload quarantined at load, when the stored library did not
 /// decode whole; the app surfaces this instead of an empty library.
 #[cfg(target_arch = "wasm32")]
-pub fn quarantined_stories_payload() -> Option<String> {
+pub(crate) fn quarantined_stories_payload() -> Option<String> {
     storage().and_then(|s| {
         s.get_item(CORRUPT_STORIES_BACKUP_KEY)
             .ok()
@@ -137,12 +137,12 @@ pub fn quarantined_stories_payload() -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn quarantined_stories_payload() -> Option<String> {
+pub(crate) fn quarantined_stories_payload() -> Option<String> {
     None
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_stories(stories: &[Story]) -> Result<(), String> {
+pub(crate) fn save_stories(stories: &[Story]) -> Result<(), String> {
     let payload = encode_stories(stories).map_err(|e| e.to_string())?;
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
@@ -151,12 +151,12 @@ pub fn save_stories(stories: &[Story]) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_stories(_stories: &[Story]) -> Result<(), String> {
+pub(crate) fn save_stories(_stories: &[Story]) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load_settings() -> Settings {
+pub(crate) fn load_settings() -> Settings {
     decode_settings(
         storage()
             .and_then(|s| s.get_item(SETTINGS_KEY).ok().flatten())
@@ -165,7 +165,7 @@ pub fn load_settings() -> Settings {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_settings(settings: &Settings) -> Result<(), String> {
+pub(crate) fn save_settings(settings: &Settings) -> Result<(), String> {
     let payload = encode_settings(settings).map_err(|e| e.to_string())?;
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
@@ -174,13 +174,13 @@ pub fn save_settings(settings: &Settings) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load_theme() -> String {
+pub(crate) fn load_theme() -> String {
     let stored = storage().and_then(|s| s.get_item(THEME_KEY).ok().flatten());
     decode_theme(stored.as_deref())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_theme(theme: &str) -> Result<(), String> {
+pub(crate) fn save_theme(theme: &str) -> Result<(), String> {
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
         .set_item(THEME_KEY, &decode_theme(Some(theme)))
@@ -188,17 +188,17 @@ pub fn save_theme(theme: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_theme() -> String {
+pub(crate) fn load_theme() -> String {
     "system".to_string()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_theme(_theme: &str) -> Result<(), String> {
+pub(crate) fn save_theme(_theme: &str) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load_appearance() -> Appearance {
+pub(crate) fn load_appearance() -> Appearance {
     decode_appearance(
         storage()
             .and_then(|s| s.get_item(APPEARANCE_KEY).ok().flatten())
@@ -207,7 +207,7 @@ pub fn load_appearance() -> Appearance {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_appearance(appearance: &Appearance) -> Result<(), String> {
+pub(crate) fn save_appearance(appearance: &Appearance) -> Result<(), String> {
     let payload = encode_appearance(appearance).map_err(|e| e.to_string())?;
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
@@ -216,24 +216,24 @@ pub fn save_appearance(appearance: &Appearance) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_appearance() -> Appearance {
+pub(crate) fn load_appearance() -> Appearance {
     Appearance::default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_appearance(_appearance: &Appearance) -> Result<(), String> {
+pub(crate) fn save_appearance(_appearance: &Appearance) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load_models_cache(base_url: &str) -> Option<ModelCache> {
+pub(crate) fn load_models_cache(base_url: &str) -> Option<ModelCache> {
     storage()
         .and_then(|s| s.get_item(&models_cache_key(base_url)).ok().flatten())
         .and_then(|raw| decode_models_cache(Some(&raw)))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_models_cache(base_url: &str, cache: &ModelCache) -> Result<(), String> {
+pub(crate) fn save_models_cache(base_url: &str, cache: &ModelCache) -> Result<(), String> {
     let payload = encode_models_cache(cache).map_err(|e| e.to_string())?;
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
@@ -242,34 +242,34 @@ pub fn save_models_cache(base_url: &str, cache: &ModelCache) -> Result<(), Strin
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_models_cache(_base_url: &str) -> Option<ModelCache> {
+pub(crate) fn load_models_cache(_base_url: &str) -> Option<ModelCache> {
     None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_models_cache(_base_url: &str, _cache: &ModelCache) -> Result<(), String> {
+pub(crate) fn save_models_cache(_base_url: &str, _cache: &ModelCache) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_stories() -> Vec<Story> {
+pub(crate) fn load_stories() -> Vec<Story> {
     Vec::new()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_settings() -> Settings {
+pub(crate) fn load_settings() -> Settings {
     Settings::default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_settings(_settings: &Settings) -> Result<(), String> {
+pub(crate) fn save_settings(_settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
 /// The paragraph in progress lives next to its story, so a reload mid-sentence
 /// does not lose it. An empty draft removes the entry instead of storing it.
 #[cfg(target_arch = "wasm32")]
-pub fn save_draft(story_id: &str, text: &str) -> Result<(), String> {
+pub(crate) fn save_draft(story_id: &str, text: &str) -> Result<(), String> {
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     let key = draft_key(story_id);
     if text.trim().is_empty() {
@@ -280,25 +280,25 @@ pub fn save_draft(story_id: &str, text: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_draft(_story_id: &str, _text: &str) -> Result<(), String> {
+pub(crate) fn save_draft(_story_id: &str, _text: &str) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load_draft(story_id: &str) -> String {
+pub(crate) fn load_draft(story_id: &str) -> String {
     storage()
         .and_then(|s| s.get_item(&draft_key(story_id)).ok().flatten())
         .unwrap_or_default()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_draft(_story_id: &str) -> String {
+pub(crate) fn load_draft(_story_id: &str) -> String {
     String::new()
 }
 
 const EDIT_PREFIX: &str = "novelist:edit:";
 
-pub fn edit_key(story_id: &str) -> String {
+pub(crate) fn edit_key(story_id: &str) -> String {
     format!("{EDIT_PREFIX}{story_id}")
 }
 
@@ -306,21 +306,21 @@ pub fn edit_key(story_id: &str) -> String {
 /// edit (and the text that was in progress before it) instead of silently
 /// turning the next submit into a duplicate paragraph.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
-pub struct EditState {
-    pub index: usize,
-    pub before: String,
+pub(crate) struct EditState {
+    pub(crate) index: usize,
+    pub(crate) before: String,
 }
 
-pub fn encode_edit_state(state: &EditState) -> Result<String, serde_json::Error> {
+pub(crate) fn encode_edit_state(state: &EditState) -> Result<String, serde_json::Error> {
     serde_json::to_string(state)
 }
 
-pub fn decode_edit_state(raw: Option<&str>) -> Option<EditState> {
+pub(crate) fn decode_edit_state(raw: Option<&str>) -> Option<EditState> {
     raw.and_then(|s| serde_json::from_str(s).ok())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save_edit_state(story_id: &str, state: &EditState) -> Result<(), String> {
+pub(crate) fn save_edit_state(story_id: &str, state: &EditState) -> Result<(), String> {
     let payload = encode_edit_state(state).map_err(|e| e.to_string())?;
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
@@ -329,12 +329,12 @@ pub fn save_edit_state(story_id: &str, state: &EditState) -> Result<(), String> 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_edit_state(_story_id: &str, _state: &EditState) -> Result<(), String> {
+pub(crate) fn save_edit_state(_story_id: &str, _state: &EditState) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn clear_edit_state(story_id: &str) -> Result<(), String> {
+pub(crate) fn clear_edit_state(story_id: &str) -> Result<(), String> {
     let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
     storage
         .remove_item(&edit_key(story_id))
@@ -342,12 +342,12 @@ pub fn clear_edit_state(story_id: &str) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn clear_edit_state(_story_id: &str) -> Result<(), String> {
+pub(crate) fn clear_edit_state(_story_id: &str) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load_edit_state(story_id: &str) -> Option<EditState> {
+pub(crate) fn load_edit_state(story_id: &str) -> Option<EditState> {
     decode_edit_state(
         storage()
             .and_then(|s| s.get_item(&edit_key(story_id)).ok().flatten())
@@ -356,7 +356,7 @@ pub fn load_edit_state(story_id: &str) -> Option<EditState> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_edit_state(_story_id: &str) -> Option<EditState> {
+pub(crate) fn load_edit_state(_story_id: &str) -> Option<EditState> {
     None
 }
 

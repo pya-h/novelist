@@ -11,15 +11,15 @@ use web_sys::{HtmlInputElement, HtmlSelectElement};
 use yew::prelude::*;
 
 #[derive(Properties, PartialEq)]
-pub struct SettingsProps {
-    pub settings: Settings,
-    pub appearance: Appearance,
-    pub theme: String,
-    pub on_appearance: Callback<Appearance>,
-    pub on_theme: Callback<String>,
-    pub on_save: Callback<Settings>,
-    pub on_cancel: Callback<MouseEvent>,
-    pub error: Option<String>,
+pub(crate) struct SettingsProps {
+    pub(crate) settings: Settings,
+    pub(crate) appearance: Appearance,
+    pub(crate) theme: String,
+    pub(crate) on_appearance: Callback<Appearance>,
+    pub(crate) on_theme: Callback<String>,
+    pub(crate) on_save: Callback<Settings>,
+    pub(crate) on_cancel: Callback<MouseEvent>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -75,7 +75,7 @@ fn error_tone(error: &AiError) -> &'static str {
 }
 
 #[function_component(SettingsView)]
-pub fn settings_view(props: &SettingsProps) -> Html {
+pub(crate) fn settings_view(props: &SettingsProps) -> Html {
     let preset = use_state(|| props.settings.preset.clone());
     let base_url = use_state(|| props.settings.base_url.clone());
     let api_key = use_state(|| props.settings.api_key.clone());

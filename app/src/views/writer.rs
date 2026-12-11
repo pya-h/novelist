@@ -19,17 +19,17 @@ const COPY_FEEDBACK_MS: u32 = 1_500;
 const REASONING_CHAR_LIMIT: usize = 2_400;
 
 #[derive(Properties, PartialEq)]
-pub struct WriterProps {
-    pub story: Story,
-    pub settings: Settings,
-    pub appearance: Appearance,
-    pub on_appearance: Callback<Appearance>,
-    pub on_settings: Callback<Settings>,
-    pub on_update: Callback<Story>,
+pub(crate) struct WriterProps {
+    pub(crate) story: Story,
+    pub(crate) settings: Settings,
+    pub(crate) appearance: Appearance,
+    pub(crate) on_appearance: Callback<Appearance>,
+    pub(crate) on_settings: Callback<Settings>,
+    pub(crate) on_update: Callback<Story>,
     /// `(story id, summary, summary_at)`: merged into the current stored story
     /// by the app, so a late summary can never resurrect a superseded story.
-    pub on_summary: Callback<(String, String, usize)>,
-    pub on_back: Callback<MouseEvent>,
+    pub(crate) on_summary: Callback<(String, String, usize)>,
+    pub(crate) on_back: Callback<MouseEvent>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -104,7 +104,7 @@ fn push_reasoning(buffer: &mut String, chunk: &str) {
 }
 
 #[function_component(Writer)]
-pub fn writer(props: &WriterProps) -> Html {
+pub(crate) fn writer(props: &WriterProps) -> Html {
     let draft = use_state(|| store::load_draft(&props.story.id));
     let suggestions = use_state(|| SuggestState::Loading);
     let regenerate = use_state(|| 0u32);
@@ -1179,22 +1179,22 @@ fn streaming_list(props: &StreamingProps) -> Html {
 }
 
 #[derive(Properties, PartialEq)]
-pub struct SuggestListProps {
-    pub items: Vec<String>,
-    pub offline: bool,
+pub(crate) struct SuggestListProps {
+    pub(crate) items: Vec<String>,
+    pub(crate) offline: bool,
     /// A paragraph is being edited in place; accepting would append instead
     /// of updating, so the button stays disabled with an explanation.
-    pub accept_disabled: bool,
-    pub error: Option<String>,
-    pub copied_idx: Option<usize>,
-    pub copy_failed_idx: Option<usize>,
-    pub on_accept: Callback<String>,
-    pub on_copy: Callback<(usize, String)>,
-    pub on_regenerate: Callback<MouseEvent>,
+    pub(crate) accept_disabled: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) copied_idx: Option<usize>,
+    pub(crate) copy_failed_idx: Option<usize>,
+    pub(crate) on_accept: Callback<String>,
+    pub(crate) on_copy: Callback<(usize, String)>,
+    pub(crate) on_regenerate: Callback<MouseEvent>,
 }
 
 #[function_component(SuggestList)]
-pub fn suggest_list(props: &SuggestListProps) -> Html {
+pub(crate) fn suggest_list(props: &SuggestListProps) -> Html {
     let source = if props.offline { "offline" } else { "AI" };
 
     html! {

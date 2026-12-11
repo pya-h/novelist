@@ -2,17 +2,22 @@ use crate::domain::StoryInfo;
 use crate::prompt::{CONTEXT_CHAR_LIMIT, story_text};
 
 /// After the first (lazy) summary, refresh it on every 4th accepted paragraph.
-pub const SUMMARY_REFRESH_EVERY: usize = 4;
+pub(crate) const SUMMARY_REFRESH_EVERY: usize = 4;
 /// Hard cap so a rambling model reply cannot bloat future prompts.
-pub const SUMMARY_CHAR_LIMIT: usize = 1_200;
+pub(crate) const SUMMARY_CHAR_LIMIT: usize = 1_200;
 /// What the model is asked to stay within; the char cap above is the backstop.
-pub const SUMMARY_MAX_WORDS: usize = 120;
+pub(crate) const SUMMARY_MAX_WORDS: usize = 120;
 
 /// The rolling summary is generated lazily — only once the story outgrows the
 /// prompt budget — and then refreshed every `SUMMARY_REFRESH_EVERY` accepted
 /// paragraphs. A failed attempt records `summary_at` too, so a provider that
 /// is down does not get a doomed request on every new paragraph.
-pub fn summary_due(summary: &str, summary_at: usize, paragraphs: &[String], limit: usize) -> bool {
+pub(crate) fn summary_due(
+    summary: &str,
+    summary_at: usize,
+    paragraphs: &[String],
+    limit: usize,
+) -> bool {
     // saturating: a hand-corrupted stored count must not overflow the pacing math
     let retry_at = summary_at.saturating_add(SUMMARY_REFRESH_EVERY);
     if summary.trim().is_empty() {
@@ -27,7 +32,7 @@ pub fn summary_due(summary: &str, summary_at: usize, paragraphs: &[String], limi
     }
 }
 
-pub fn clamp_summary(text: &str) -> String {
+pub(crate) fn clamp_summary(text: &str) -> String {
     let trimmed = text.trim();
     let mut out: String = trimmed.chars().take(SUMMARY_CHAR_LIMIT).collect();
     if out.chars().count() < trimmed.chars().count() {
@@ -39,7 +44,7 @@ pub fn clamp_summary(text: &str) -> String {
 /// Builds the summarization request. The input itself goes through the same
 /// truncation as a suggestion prompt, so summarizing a very long story never
 /// exceeds the context budget either.
-pub fn build_summary_request(
+pub(crate) fn build_summary_request(
     info: &StoryInfo,
     paragraphs: &[String],
     current: &str,

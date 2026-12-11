@@ -10,7 +10,11 @@ const MAX_SYNTHESIS_KEYWORDS: usize = 12;
 /// dedupes them and ranks by how well they match the story's own keywords.
 /// Returns up to `num` of them, and always exactly `num` for the counts the
 /// settings UI offers (see `MAX_SUGGESTIONS`).
-pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize) -> Vec<String> {
+pub(crate) fn generate_suggestions(
+    info: &StoryInfo,
+    paragraphs: &[String],
+    num: usize,
+) -> Vec<String> {
     if num == 0 {
         return Vec::new();
     }

@@ -6,18 +6,18 @@ use yew::prelude::*;
 const DELETE_CONFIRM_MS: u32 = 5_000;
 
 #[derive(Properties, PartialEq)]
-pub struct LibraryProps {
-    pub stories: Vec<Story>,
-    pub on_open: Callback<String>,
-    pub on_delete: Callback<String>,
-    pub on_new: Callback<MouseEvent>,
-    pub on_settings: Callback<MouseEvent>,
-    pub theme: String,
-    pub on_theme: Callback<String>,
+pub(crate) struct LibraryProps {
+    pub(crate) stories: Vec<Story>,
+    pub(crate) on_open: Callback<String>,
+    pub(crate) on_delete: Callback<String>,
+    pub(crate) on_new: Callback<MouseEvent>,
+    pub(crate) on_settings: Callback<MouseEvent>,
+    pub(crate) theme: String,
+    pub(crate) on_theme: Callback<String>,
 }
 
 #[function_component(Library)]
-pub fn library(props: &LibraryProps) -> Html {
+pub(crate) fn library(props: &LibraryProps) -> Html {
     let now = now_ms();
     // a story is only destroyed by the second click, so a stray click cannot
     // lose a novel with no undo

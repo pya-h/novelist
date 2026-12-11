@@ -16,13 +16,13 @@ const GENRES: [&str; 8] = [
 const TONES: [&str; 6] = ["Neutral", "Warm", "Dark", "Humorous", "Epic", "Intimate"];
 
 #[derive(Properties, PartialEq)]
-pub struct SetupProps {
-    pub on_create: Callback<StoryInfo>,
-    pub on_cancel: Callback<MouseEvent>,
+pub(crate) struct SetupProps {
+    pub(crate) on_create: Callback<StoryInfo>,
+    pub(crate) on_cancel: Callback<MouseEvent>,
 }
 
 #[function_component(Setup)]
-pub fn setup(props: &SetupProps) -> Html {
+pub(crate) fn setup(props: &SetupProps) -> Html {
     let title = use_state(String::new);
     let author = use_state(String::new);
     let genre = use_state(String::new);

@@ -13,7 +13,7 @@ const PRINT_DELAY_MS: u32 = 700;
 
 /// Short filename stem derived from the title: alphanumerics survive (any
 /// script), everything else collapses into single dashes.
-pub fn file_stem(story: &Story) -> String {
+pub(crate) fn file_stem(story: &Story) -> String {
     let title = story.info.title.trim();
     let source = if title.is_empty() {
         "untitled-story"
@@ -56,7 +56,7 @@ fn md_paragraph(text: &str) -> String {
 }
 
 /// The whole story as a portable Markdown document.
-pub fn story_markdown(story: &Story) -> String {
+pub(crate) fn story_markdown(story: &Story) -> String {
     let title = if story.info.title.trim().is_empty() {
         "Untitled story".to_string()
     } else {
@@ -106,7 +106,7 @@ pub fn story_markdown(story: &Story) -> String {
     out
 }
 
-pub fn escape_html(text: &str) -> String {
+pub(crate) fn escape_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -124,7 +124,7 @@ pub fn escape_html(text: &str) -> String {
 /// A self-contained printable page. The browser's own "Save as PDF" target
 /// lays out every script and font correctly, which a hand-rolled PDF writer
 /// could not do for RTL text without embedding fonts.
-pub fn print_html(story: &Story) -> String {
+pub(crate) fn print_html(story: &Story) -> String {
     let title = if story.info.title.trim().is_empty() {
         "Untitled story"
     } else {
@@ -295,7 +295,7 @@ fn blob_download(_content: &str, _filename: &str, _mime: &str) -> Result<(), Str
     Ok(())
 }
 
-pub fn download_markdown(story: &Story) -> Result<(), String> {
+pub(crate) fn download_markdown(story: &Story) -> Result<(), String> {
     blob_download(
         &story_markdown(story),
         &format!("{}.md", file_stem(story)),
@@ -304,7 +304,7 @@ pub fn download_markdown(story: &Story) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn print_story_pdf(story: &Story) -> Result<(), String> {
+pub(crate) fn print_story_pdf(story: &Story) -> Result<(), String> {
     let window = web_sys::window().ok_or_else(|| "No browser window.".to_string())?;
     let parts = js_sys::Array::new();
     parts.push(&wasm_bindgen::JsValue::from_str(&print_html(story)));
@@ -336,7 +336,7 @@ pub fn print_story_pdf(story: &Story) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn print_story_pdf(_story: &Story) -> Result<(), String> {
+pub(crate) fn print_story_pdf(_story: &Story) -> Result<(), String> {
     Ok(())
 }
 

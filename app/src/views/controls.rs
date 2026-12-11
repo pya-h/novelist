@@ -1,17 +1,17 @@
 use yew::prelude::*;
 
 #[derive(Properties, PartialEq)]
-pub struct SegmentedProps {
-    pub label: &'static str,
-    pub options: Vec<(&'static str, &'static str)>,
-    pub value: String,
-    pub on_select: Callback<String>,
+pub(crate) struct SegmentedProps {
+    pub(crate) label: &'static str,
+    pub(crate) options: Vec<(&'static str, &'static str)>,
+    pub(crate) value: String,
+    pub(crate) on_select: Callback<String>,
 }
 
 /// A small group of mutually exclusive buttons, used for display and theme
 /// preferences.
 #[function_component(Segmented)]
-pub fn segmented(props: &SegmentedProps) -> Html {
+pub(crate) fn segmented(props: &SegmentedProps) -> Html {
     html! {
         <div class="segmented-field">
             <span class="tools-label">{ props.label }</span>

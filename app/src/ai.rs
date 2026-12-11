@@ -9,21 +9,21 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::ReadableStreamDefaultReader;
 
-pub const REQUEST_TIMEOUT_MS: u32 = 30_000;
+pub(crate) const REQUEST_TIMEOUT_MS: u32 = 30_000;
 const TEMPERATURE: f64 = 0.9;
 const ERROR_DETAIL_LIMIT: usize = 200;
 /// A streamed reply may legitimately run long; this bounds the silence
 /// between two chunks instead of the total duration.
-pub const STREAM_IDLE_TIMEOUT_MS: u32 = 45_000;
+pub(crate) const STREAM_IDLE_TIMEOUT_MS: u32 = 45_000;
 
-pub struct Preset {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub base_url: &'static str,
-    pub default_model: &'static str,
+pub(crate) struct Preset {
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) base_url: &'static str,
+    pub(crate) default_model: &'static str,
 }
 
-pub const PRESETS: [Preset; 4] = [
+pub(crate) const PRESETS: [Preset; 4] = [
     Preset {
         id: "openrouter",
         label: "OpenRouter (free models)",
@@ -50,12 +50,12 @@ pub const PRESETS: [Preset; 4] = [
     },
 ];
 
-pub fn preset_by_id(id: &str) -> &'static Preset {
+pub(crate) fn preset_by_id(id: &str) -> &'static Preset {
     PRESETS.iter().find(|p| p.id == id).unwrap_or(&PRESETS[3])
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum AiError {
+pub(crate) enum AiError {
     NoKey,
     NoEndpoint,
     Timeout,
@@ -70,7 +70,7 @@ pub enum AiError {
 }
 
 impl AiError {
-    pub fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         match self {
             Self::NoKey => "No API key configured — add one in Settings.".to_string(),
             Self::NoEndpoint => "No endpoint configured — set a base URL in Settings.".to_string(),
@@ -127,7 +127,7 @@ fn chat_body(model: &str, system: &str, user: &str) -> Value {
     })
 }
 
-pub fn parse_chat_content(body: &str) -> Result<String, AiError> {
+pub(crate) fn parse_chat_content(body: &str) -> Result<String, AiError> {
     let value: Value = serde_json::from_str(body).map_err(|_| AiError::Parse)?;
     value
         .pointer("/choices/0/message/content")
@@ -155,7 +155,7 @@ fn error_detail(body: &str) -> String {
         })
 }
 
-pub fn parse_models_list(body: &str) -> Vec<String> {
+pub(crate) fn parse_models_list(body: &str) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<Value>(body) else {
         return Vec::new();
     };
@@ -215,7 +215,7 @@ async fn send(
     Ok((status, body))
 }
 
-pub async fn chat(settings: &Settings, system: &str, user: &str) -> Result<String, AiError> {
+pub(crate) async fn chat(settings: &Settings, system: &str, user: &str) -> Result<String, AiError> {
     require_key(settings)?;
     require_endpoint(settings)?;
     let key = settings.api_key.trim();
@@ -237,15 +237,15 @@ pub async fn chat(settings: &Settings, system: &str, user: &str) -> Result<Strin
 
 /// One incremental piece of a streamed chat reply.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct StreamDelta {
-    pub content: String,
-    pub reasoning: String,
+pub(crate) struct StreamDelta {
+    pub(crate) content: String,
+    pub(crate) reasoning: String,
 }
 
 /// Incremental parser for OpenAI-compatible SSE (`data: {...}` lines).
 /// Chunks may split a line anywhere, so incomplete lines wait in a buffer.
 #[derive(Default)]
-pub struct SseParser {
+pub(crate) struct SseParser {
     buffer: String,
     data_buffer: String,
     saw_sse: bool,
@@ -254,7 +254,7 @@ pub struct SseParser {
 }
 
 impl SseParser {
-    pub fn feed(&mut self, chunk: &str) -> Vec<StreamDelta> {
+    pub(crate) fn feed(&mut self, chunk: &str) -> Vec<StreamDelta> {
         self.buffer.push_str(chunk);
         let mut out = Vec::new();
         while let Some(pos) = self.buffer.find('\n') {
@@ -266,7 +266,7 @@ impl SseParser {
         out
     }
 
-    pub fn finish(&mut self) -> Vec<StreamDelta> {
+    pub(crate) fn finish(&mut self) -> Vec<StreamDelta> {
         let rest = std::mem::take(&mut self.buffer);
         let mut out = Vec::new();
         if let Some(delta) = self.handle_line(rest.trim()) {
@@ -338,16 +338,16 @@ impl SseParser {
 
     /// True once at least one `data:` line was seen; a provider that ignored
     /// `stream: true` sends a normal JSON body instead.
-    pub fn saw_sse(&self) -> bool {
+    pub(crate) fn saw_sse(&self) -> bool {
         self.saw_sse
     }
 
-    pub fn done(&self) -> bool {
+    pub(crate) fn done(&self) -> bool {
         self.done
     }
 
     /// The provider's message from a mid-stream error event, if one arrived.
-    pub fn error(&self) -> Option<&str> {
+    pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 }
@@ -373,12 +373,12 @@ fn content_text(value: &Value) -> String {
 /// Decodes UTF-8 that arrives split across arbitrary byte chunks: a partially
 /// received multi-byte character waits for the rest instead of becoming `�`.
 #[derive(Default)]
-pub struct Utf8StreamDecoder {
+pub(crate) struct Utf8StreamDecoder {
     pending: Vec<u8>,
 }
 
 impl Utf8StreamDecoder {
-    pub fn push(&mut self, bytes: &[u8]) -> String {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut out = String::new();
         loop {
@@ -409,7 +409,7 @@ impl Utf8StreamDecoder {
 
     /// End of stream: any bytes still pending can never complete, so they
     /// surface lossily instead of vanishing.
-    pub fn finish(&mut self) -> String {
+    pub(crate) fn finish(&mut self) -> String {
         let pending = std::mem::take(&mut self.pending);
         String::from_utf8_lossy(&pending).into_owned()
     }
@@ -487,7 +487,7 @@ async fn read_chunk(reader: &ReadableStreamDefaultReader) -> Result<Option<Vec<u
 /// they arrive; the final content is returned for callers that only need the
 /// finished text. Providers that ignore `stream: true` are handled by
 /// parsing their buffered JSON reply instead.
-pub async fn chat_stream<F>(
+pub(crate) async fn chat_stream<F>(
     settings: &Settings,
     system: &str,
     user: &str,
@@ -577,7 +577,7 @@ where
     Ok(content)
 }
 
-pub async fn fetch_models(settings: &Settings) -> Result<Vec<String>, AiError> {
+pub(crate) async fn fetch_models(settings: &Settings) -> Result<Vec<String>, AiError> {
     require_endpoint(settings)?;
     let mut request = Request::get(&endpoint(&settings.base_url, "models"));
     let key = settings.api_key.trim();

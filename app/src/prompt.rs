@@ -2,7 +2,7 @@ use crate::domain::{Settings, StoryInfo};
 
 /// Char budget for the story text inside a prompt. 16 000 chars ≈ 4 k tokens,
 /// safely below every preset's context window.
-pub const CONTEXT_CHAR_LIMIT: usize = 16_000;
+pub(crate) const CONTEXT_CHAR_LIMIT: usize = 16_000;
 const OPENING_PARAGRAPHS: usize = 2;
 const CLOSING_PARAGRAPHS: usize = 3;
 const OPENING_TAG: &str = "[Opening]\n";
@@ -10,9 +10,9 @@ const SUMMARY_TAG: &str = "[Story summary so far]\n";
 const RECENT_TAG: &str = "[Most recent]\n";
 /// The "continue from here" echo is bounded so one pasted chapter cannot
 /// double the prompt after the story text was already compressed.
-pub const LAST_PARAGRAPH_ECHO_LIMIT: usize = 4_000;
+pub(crate) const LAST_PARAGRAPH_ECHO_LIMIT: usize = 4_000;
 
-pub fn build_system_prompt() -> &'static str {
+pub(crate) fn build_system_prompt() -> &'static str {
     "You are an experienced novelist's editor. You continue a story the author is \
      writing, one paragraph at a time. You respect everything already established: \
      character names and traits, facts, plot, genre and tone. You never repeat \
@@ -24,7 +24,7 @@ pub fn build_system_prompt() -> &'static str {
 /// paragraphs — each section is only added while room remains, so the result
 /// never exceeds `limit`. The newest text wins the budget, because that is
 /// what the continuation has to follow.
-pub fn story_text(summary: &str, paragraphs: &[String], limit: usize) -> String {
+pub(crate) fn story_text(summary: &str, paragraphs: &[String], limit: usize) -> String {
     let full = paragraphs.join("\n\n");
     if full.chars().count() <= limit {
         return full;
@@ -87,7 +87,7 @@ pub fn story_text(summary: &str, paragraphs: &[String], limit: usize) -> String 
 }
 
 /// How a writing style shapes the model's voice.
-pub fn style_instruction(style: &str) -> &'static str {
+pub(crate) fn style_instruction(style: &str) -> &'static str {
     match style {
         "formal" => "Use a formal, literary register with measured, polished sentences.",
         "conversational" => {
@@ -99,7 +99,7 @@ pub fn style_instruction(style: &str) -> &'static str {
     }
 }
 
-pub fn build_user_prompt(
+pub(crate) fn build_user_prompt(
     info: &StoryInfo,
     summary: &str,
     paragraphs: &[String],
@@ -155,7 +155,7 @@ pub fn build_user_prompt(
 
 /// Pulls `{"suggestions": [...]}` out of an AI reply (possibly wrapped in prose
 /// or code fences), falling back to blank-line-separated paragraphs.
-pub fn extract_suggestions(raw: &str) -> Option<Vec<String>> {
+pub(crate) fn extract_suggestions(raw: &str) -> Option<Vec<String>> {
     // prose before the JSON may contain brace examples of its own; the reply
     // is the first object that actually carries a suggestions array
     for object in json_objects(raw) {
@@ -192,17 +192,17 @@ pub fn extract_suggestions(raw: &str) -> Option<Vec<String>> {
 /// complete strings become cards immediately, the last one stays "partial"
 /// so the writer can show it being typed.
 #[derive(Default)]
-pub struct SuggestionStream {
+pub(crate) struct SuggestionStream {
     raw: String,
 }
 
 impl SuggestionStream {
-    pub fn push(&mut self, chunk: &str) {
+    pub(crate) fn push(&mut self, chunk: &str) {
         self.raw.push_str(chunk);
     }
 
     /// `(completed, in_progress)`; both empty while the array has not started.
-    pub fn snapshot(&self) -> (Vec<String>, Option<String>) {
+    pub(crate) fn snapshot(&self) -> (Vec<String>, Option<String>) {
         let Some(key) = self.raw.find("\"suggestions\"") else {
             return (Vec::new(), None);
         };
