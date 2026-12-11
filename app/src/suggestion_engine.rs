@@ -1,6 +1,11 @@
 use crate::domain::StoryInfo;
 use std::collections::{HashMap, HashSet};
 
+/// Bounds on the synthesized candidates: a pasted chapter must not turn the
+/// offline engine into tens of thousands of formatted strings.
+const MAX_SYNTHESIS_CHARACTERS: usize = 8;
+const MAX_SYNTHESIS_KEYWORDS: usize = 12;
+
 /// Offline template engine: generates context-aware paragraph candidates, then
 /// dedupes them and ranks by how well they match the story's own keywords.
 /// Returns up to `num` of them, and always exactly `num` for the counts the
@@ -22,7 +27,6 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
 
     let mut candidates: Vec<String> = Vec::new();
 
-    // --- Genre-based templates ---
     if genre.contains("mystery") {
         if let Some(name) = characters.first() {
             candidates.push(format!(
@@ -78,7 +82,6 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
             .push("A new challenge appeared on the horizon, testing their resolve.".to_string());
     }
 
-    // --- Character-based suggestions ---
     for name in &characters {
         candidates.push(format!("{name} spoke up, breaking the silence."));
         candidates.push(format!(
@@ -86,7 +89,6 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
         ));
     }
 
-    // --- Last paragraph context ---
     let keywords = extract_keywords(last_paragraph);
     if is_question(last_paragraph) {
         candidates.push("The answer was not what anyone expected.".to_string());
@@ -121,7 +123,6 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
         }
     }
 
-    // --- Story progression ---
     if paragraphs.len() > 3 {
         candidates
             .push("The story reached a turning point, and nothing would be the same.".to_string());
@@ -131,10 +132,14 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
             .push("As the end drew near, the characters reflected on their journey.".to_string());
     }
 
-    // --- Synthesize from the story's own vocabulary ---
+    // Synthesize from the story's own vocabulary, capped and in a stable
+    // order: keyword sets iterate randomly, and an uncapped cross product
+    // (characters × every keyword of a pasted chapter) would stall the UI.
     if !keywords.is_empty() && !characters.is_empty() {
-        for name in &characters {
-            for kw in &keywords {
+        let mut ranked: Vec<&String> = keywords.iter().collect();
+        ranked.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()).then(a.cmp(b)));
+        for name in characters.iter().take(MAX_SYNTHESIS_CHARACTERS) {
+            for kw in ranked.iter().take(MAX_SYNTHESIS_KEYWORDS) {
                 candidates.push(format!(
                     "{name} thought about {kw} and what it meant for their quest."
                 ));
@@ -142,9 +147,9 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
         }
     }
 
-    // --- Universal fallbacks so there is always something to offer ---
-    // enough of them that the settings maximum (MAX_SUGGESTIONS) can always
-    // be filled, even for a story with no genre, no characters and no text
+    // Universal fallbacks, enough that the settings maximum (MAX_SUGGESTIONS)
+    // can always be filled, even for a story with no genre, no characters and
+    // no text.
     candidates.push("The moment hung in the air, heavy with what came next.".to_string());
     candidates.push("Nobody knew it yet, but everything was about to change.".to_string());
     candidates.push("A quiet decision set the next events in motion.".to_string());
@@ -154,7 +159,6 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
     candidates.push("Somewhere out there, the answer was already taking shape.".to_string());
     candidates.push("For a moment, nobody knew what to say.".to_string());
 
-    // --- Dedupe, rank by relevance to the story context, limit ---
     // The last paragraph outweighs the premise: that is what the next
     // paragraph has to continue from.
     let mut context: HashMap<String, u32> = HashMap::new();
@@ -164,9 +168,10 @@ pub fn generate_suggestions(info: &StoryInfo, paragraphs: &[String], num: usize)
     for keyword in extract_keywords(&info.premise) {
         context.entry(keyword).or_insert(1);
     }
+    let mut seen: HashSet<String> = HashSet::new();
     let mut unique: Vec<String> = Vec::new();
     for candidate in candidates {
-        if !unique.contains(&candidate) {
+        if seen.insert(candidate.clone()) {
             unique.push(candidate);
         }
     }
@@ -189,7 +194,9 @@ fn extract_keywords(text: &str) -> HashSet<String> {
     ];
     text.split(|c: char| !c.is_alphanumeric())
         .map(|w| w.to_lowercase())
-        .filter(|w| w.len() > 2 && !stopwords.contains(&w.as_str()))
+        // char count, not byte length, so single CJK characters and longer
+        // Latin words are judged by the same rule
+        .filter(|w| w.chars().count() > 2 && !stopwords.contains(&w.as_str()))
         .collect()
 }
 
@@ -197,7 +204,7 @@ fn relevance(candidate: &str, context: &HashMap<String, u32>) -> u32 {
     candidate
         .split(|c: char| !c.is_alphanumeric())
         .map(|w| w.to_lowercase())
-        .filter(|w| w.len() > 2)
+        .filter(|w| w.chars().count() > 2)
         .map(|w| context.get(&w).copied().unwrap_or(0))
         .sum()
 }
@@ -337,5 +344,20 @@ mod tests {
             "expected suggestions to reference genre or characters, got: {:?}",
             suggestions
         );
+    }
+
+    #[test]
+    fn a_pasted_chapter_still_returns_promptly_with_exact_count() {
+        // thousands of distinct keywords × several characters used to build a
+        // quadratic candidate blow-up on this keyless path
+        let mut info = info();
+        info.characters = (0..6).map(|i| format!("Character{i}")).collect();
+        let chapter: Vec<String> = (0..400)
+            .map(|i| format!("word{i}word another{i}term unique{i}noun fills this sentence."))
+            .collect();
+        let suggestions = generate_suggestions(&info, &chapter, 8);
+        assert_eq!(suggestions.len(), 8);
+        let unique: HashSet<&String> = suggestions.iter().collect();
+        assert_eq!(unique.len(), 8);
     }
 }

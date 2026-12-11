@@ -5,17 +5,25 @@ use crate::prompt::{CONTEXT_CHAR_LIMIT, story_text};
 pub const SUMMARY_REFRESH_EVERY: usize = 4;
 /// Hard cap so a rambling model reply cannot bloat future prompts.
 pub const SUMMARY_CHAR_LIMIT: usize = 1_200;
+/// What the model is asked to stay within; the char cap above is the backstop.
+pub const SUMMARY_MAX_WORDS: usize = 120;
 
 /// The rolling summary is generated lazily — only once the story outgrows the
 /// prompt budget — and then refreshed every `SUMMARY_REFRESH_EVERY` accepted
 /// paragraphs. A failed attempt records `summary_at` too, so a provider that
 /// is down does not get a doomed request on every new paragraph.
 pub fn summary_due(summary: &str, summary_at: usize, paragraphs: &[String], limit: usize) -> bool {
+    // saturating: a hand-corrupted stored count must not overflow the pacing math
+    let retry_at = summary_at.saturating_add(SUMMARY_REFRESH_EVERY);
     if summary.trim().is_empty() {
-        let crossed = paragraphs.join("\n\n").chars().count() > limit;
-        crossed && (summary_at == 0 || paragraphs.len() >= summary_at + SUMMARY_REFRESH_EVERY)
+        // sum per-paragraph counts (plus the blank-line joins) instead of
+        // building the whole joined string just to measure it
+        let joined_len = paragraphs.iter().map(|p| p.chars().count()).sum::<usize>()
+            + 2 * paragraphs.len().saturating_sub(1);
+        let crossed = joined_len > limit;
+        crossed && (summary_at == 0 || paragraphs.len() >= retry_at)
     } else {
-        paragraphs.len() >= summary_at + SUMMARY_REFRESH_EVERY
+        paragraphs.len() >= retry_at
     }
 }
 
@@ -54,19 +62,27 @@ pub fn build_summary_request(
         }
     }
 
+    // the previous summary is appended separately below, so keep it out of
+    // story_text (which would embed it again) and reserve room for it
+    let reserve = if current.trim().is_empty() {
+        0
+    } else {
+        current.chars().count() + 64
+    };
+    let budget = CONTEXT_CHAR_LIMIT.saturating_sub(reserve);
     user.push_str("\nStory so far (possibly condensed):\n");
-    user.push_str(&story_text(current, paragraphs, CONTEXT_CHAR_LIMIT));
+    user.push_str(&story_text("", paragraphs, budget));
 
     if !current.trim().is_empty() {
         user.push_str("\n\nPrevious summary (update it, do not restart from scratch):\n");
         user.push_str(current.trim());
     }
 
-    user.push_str(
-        "\n\nWrite an updated continuity summary in at most 120 words: keep \
+    user.push_str(&format!(
+        "\n\nWrite an updated continuity summary in at most {SUMMARY_MAX_WORDS} words: keep \
          character names, established facts, current plot state and unresolved \
-         threads.",
-    );
+         threads."
+    ));
     (system.to_string(), user)
 }
 
@@ -140,6 +156,20 @@ mod tests {
         assert!(user.contains("Previous summary (update it"));
         assert!(user.contains("Mara had the key."));
         assert!(user.contains("at most 120 words"));
+    }
+
+    #[test]
+    fn summary_request_includes_the_previous_summary_exactly_once() {
+        let long_paragraphs: Vec<String> = (0..40)
+            .map(|i| {
+                format!(
+                    "Long paragraph {i} with plenty of text to force truncation in the story text."
+                )
+            })
+            .collect();
+        let (_, user) =
+            build_summary_request(&StoryInfo::default(), &long_paragraphs, "Mara had the key.");
+        assert_eq!(user.matches("Mara had the key.").count(), 1);
     }
 
     #[test]

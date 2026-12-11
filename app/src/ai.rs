@@ -10,6 +10,8 @@ use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::ReadableStreamDefaultReader;
 
 pub const REQUEST_TIMEOUT_MS: u32 = 30_000;
+const TEMPERATURE: f64 = 0.9;
+const ERROR_DETAIL_LIMIT: usize = 200;
 /// A streamed reply may legitimately run long; this bounds the silence
 /// between two chunks instead of the total duration.
 pub const STREAM_IDLE_TIMEOUT_MS: u32 = 45_000;
@@ -58,7 +60,12 @@ pub enum AiError {
     NoEndpoint,
     Timeout,
     Network,
-    Status { code: u16, detail: String },
+    Status {
+        code: u16,
+        detail: String,
+    },
+    /// A mid-stream provider error event, carrying the provider's own message.
+    ProviderMessage(String),
     Parse,
 }
 
@@ -76,6 +83,9 @@ impl AiError {
                 "The provider rate-limited the request (429) — try again shortly.".to_string()
             }
             Self::Status { code, detail } => format!("Provider error {code}: {detail}"),
+            Self::ProviderMessage(detail) => {
+                format!("The provider reported an error: {detail}")
+            }
             Self::Parse => "The AI reply could not be parsed.".to_string(),
         }
     }
@@ -113,7 +123,7 @@ fn chat_body(model: &str, system: &str, user: &str) -> Value {
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "temperature": 0.9,
+        "temperature": TEMPERATURE,
     })
 }
 
@@ -140,7 +150,7 @@ fn error_detail(body: &str) -> String {
             if body.trim().is_empty() {
                 "no details provided".to_string()
             } else {
-                body.chars().take(200).collect()
+                body.chars().take(ERROR_DETAIL_LIMIT).collect()
             }
         })
 }
@@ -237,8 +247,10 @@ pub struct StreamDelta {
 #[derive(Default)]
 pub struct SseParser {
     buffer: String,
+    data_buffer: String,
     saw_sse: bool,
     done: bool,
+    error: Option<String>,
 }
 
 impl SseParser {
@@ -247,7 +259,7 @@ impl SseParser {
         let mut out = Vec::new();
         while let Some(pos) = self.buffer.find('\n') {
             let line: String = self.buffer.drain(..=pos).collect();
-            if let Some(delta) = self.parse_line(line.trim_end()) {
+            if let Some(delta) = self.handle_line(line.trim_end()) {
                 out.push(delta);
             }
         }
@@ -256,26 +268,62 @@ impl SseParser {
 
     pub fn finish(&mut self) -> Vec<StreamDelta> {
         let rest = std::mem::take(&mut self.buffer);
-        match self.parse_line(rest.trim()) {
-            Some(delta) => vec![delta],
-            None => Vec::new(),
+        let mut out = Vec::new();
+        if let Some(delta) = self.handle_line(rest.trim()) {
+            out.push(delta);
+        }
+        if let Some(delta) = self.flush_data() {
+            out.push(delta);
+        }
+        out
+    }
+
+    fn handle_line(&mut self, line: &str) -> Option<StreamDelta> {
+        if line.is_empty() {
+            // SSE event boundary
+            return self.flush_data();
+        }
+        let data = line.strip_prefix("data:")?.trim();
+        self.saw_sse = true;
+        if data == "[DONE]" {
+            self.done = true;
+            self.data_buffer.clear();
+            return None;
+        }
+        if !self.data_buffer.is_empty() {
+            self.data_buffer.push('\n');
+        }
+        self.data_buffer.push_str(data);
+        // one event may span several data: lines; emit as soon as the
+        // accumulated payload parses instead of waiting for the boundary
+        if serde_json::from_str::<Value>(&self.data_buffer).is_ok() {
+            self.flush_data()
+        } else {
+            None
         }
     }
 
-    fn parse_line(&mut self, line: &str) -> Option<StreamDelta> {
-        let data = line.strip_prefix("data:")?.trim();
-        self.saw_sse = true;
+    fn flush_data(&mut self) -> Option<StreamDelta> {
+        let data = std::mem::take(&mut self.data_buffer);
+        let data = data.trim();
+        if data.is_empty() {
+            return None;
+        }
         if data == "[DONE]" {
             self.done = true;
             return None;
         }
         let value: Value = serde_json::from_str(data).ok()?;
-        let delta = value.pointer("/choices/0/delta")?;
-        let content = delta
-            .get("content")
+        if let Some(message) = value
+            .pointer("/error/message")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+            .filter(|message| !message.trim().is_empty())
+        {
+            self.error = Some(message.to_string());
+            return None;
+        }
+        let delta = value.pointer("/choices/0/delta")?;
+        let content = delta.get("content").map(content_text).unwrap_or_default();
         let reasoning = delta
             .get("reasoning_content")
             .or_else(|| delta.get("reasoning"))
@@ -297,6 +345,29 @@ impl SseParser {
     pub fn done(&self) -> bool {
         self.done
     }
+
+    /// The provider's message from a mid-stream error event, if one arrived.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+/// Delta content as a plain string: providers send either a string or an
+/// array of content parts (`{"type": "text", "text": ...}`).
+fn content_text(value: &Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.to_string();
+    }
+    let Some(parts) = value.as_array() else {
+        return String::new();
+    };
+    parts
+        .iter()
+        .filter_map(|part| {
+            part.as_str()
+                .or_else(|| part.get("text").and_then(Value::as_str))
+        })
+        .collect()
 }
 
 /// Decodes UTF-8 that arrives split across arbitrary byte chunks: a partially
@@ -334,6 +405,13 @@ impl Utf8StreamDecoder {
             }
         }
         out
+    }
+
+    /// End of stream: any bytes still pending can never complete, so they
+    /// surface lossily instead of vanishing.
+    pub fn finish(&mut self) -> String {
+        let pending = std::mem::take(&mut self.pending);
+        String::from_utf8_lossy(&pending).into_owned()
     }
 }
 
@@ -448,24 +526,47 @@ where
     let mut content = String::new();
 
     loop {
-        let Some(bytes) = read_chunk(&reader).await? else {
-            break;
-        };
-        let text = decoder.push(&bytes);
-        raw.push_str(&text);
-        for delta in parser.feed(&text) {
-            content.push_str(&delta.content);
-            on_delta(delta);
+        match read_chunk(&reader).await {
+            Ok(Some(bytes)) => {
+                let text = decoder.push(&bytes);
+                // the raw body only matters for the non-streaming fallback;
+                // accumulating a long SSE stream beside the content wastes memory
+                if !parser.saw_sse() {
+                    raw.push_str(&text);
+                }
+                for delta in parser.feed(&text) {
+                    content.push_str(&delta.content);
+                    on_delta(delta);
+                }
+                if parser.done() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                let _ = reader.cancel();
+                return Err(error);
+            }
         }
-        if parser.done() {
-            break;
-        }
+    }
+    // [DONE] and clean EOF both end the read loop; release the stream either way
+    let _ = reader.cancel();
+    let tail = decoder.finish();
+    if !tail.is_empty() && !parser.saw_sse() {
+        raw.push_str(&tail);
+    }
+    for delta in parser.feed(&tail) {
+        content.push_str(&delta.content);
+        on_delta(delta);
     }
     for delta in parser.finish() {
         content.push_str(&delta.content);
         on_delta(delta);
     }
 
+    if let Some(message) = parser.error() {
+        return Err(AiError::ProviderMessage(message.to_string()));
+    }
     if !parser.saw_sse() {
         // The provider ignored `stream: true` and sent a normal completion.
         return parse_chat_content(&raw);
@@ -641,6 +742,31 @@ mod tests {
         let tail = parser.finish();
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0].content, "tail");
+    }
+
+    #[test]
+    fn sse_parser_joins_multiline_data_and_surfaces_provider_errors() {
+        let mut parser = SseParser::default();
+        // one JSON event split over two data: lines, ended by a blank line
+        let deltas =
+            parser.feed("data: {\"choices\":[{\"delta\":{\"content\":\ndata: \"joined\"}}]}\n\n");
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].content, "joined");
+
+        let mut parser = SseParser::default();
+        let deltas = parser.feed("data: {\"error\":{\"message\":\"insufficient credits\"}}\n\n");
+        assert!(deltas.is_empty());
+        assert_eq!(parser.error(), Some("insufficient credits"));
+    }
+
+    #[test]
+    fn sse_parser_reads_content_part_arrays() {
+        let mut parser = SseParser::default();
+        let deltas = parser.feed(
+            "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"ab\"},{\"type\":\"text\",\"text\":\"cd\"}]}}]}\n",
+        );
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].content, "abcd");
     }
 
     #[test]

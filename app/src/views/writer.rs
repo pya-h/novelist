@@ -1,12 +1,13 @@
 use crate::ai::{self, StreamDelta};
 use crate::domain::{
-    Appearance, STYLES, Settings, Story, clamp_suggestions, format_updated, now_ms, style_label,
-    text_direction,
+    Appearance, MAX_SUGGESTIONS, MAX_WORDS_CEIL, MIN_SUGGESTIONS, MIN_WORD_RANGE_GAP,
+    MIN_WORDS_CEIL, MIN_WORDS_FLOOR, STYLES, Settings, Story, WORD_STEP, clamp_suggestions,
+    format_updated, now_ms, style_label, text_direction,
 };
 use crate::views::controls::Segmented;
 use crate::{prompt, store, suggestion_engine, summary};
 use gloo_timers::callback::{Interval, Timeout};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::HtmlTextAreaElement;
 use yew::prelude::*;
@@ -25,6 +26,9 @@ pub struct WriterProps {
     pub on_appearance: Callback<Appearance>,
     pub on_settings: Callback<Settings>,
     pub on_update: Callback<Story>,
+    /// `(story id, summary, summary_at)`: merged into the current stored story
+    /// by the app, so a late summary can never resurrect a superseded story.
+    pub on_summary: Callback<(String, String, usize)>,
     pub on_back: Callback<MouseEvent>,
 }
 
@@ -48,16 +52,14 @@ enum SuggestState {
     },
 }
 
-fn confirm_replace_draft() -> bool {
+fn confirm_dialog(message: &str) -> bool {
     web_sys::window()
-        .and_then(|window| {
-            window
-                .confirm_with_message(
-                    "Replace the current input with this draft? Choose Cancel to keep it.",
-                )
-                .ok()
-        })
+        .and_then(|window| window.confirm_with_message(message).ok())
         .unwrap_or(false)
+}
+
+fn confirm_replace_draft() -> bool {
+    confirm_dialog("Replace the current input with this draft? Choose Cancel to keep it.")
 }
 
 async fn copy_text(text: &str) -> bool {
@@ -78,9 +80,14 @@ async fn copy_text(text: &str) -> bool {
     if !write_text.is_function() {
         return false;
     }
-    JsFuture::from(navigator.clipboard().write_text(text))
-        .await
-        .is_ok()
+    // call the function we just checked, on the object it belongs to; the typed
+    // getter can be undefined where a clipboard exists but is not surfaced
+    let write_text_fn = js_sys::Function::from(write_text);
+    let Ok(promise) = write_text_fn.call1(&clipboard, &JsValue::from_str(text)) else {
+        return false;
+    };
+    let promise: js_sys::Promise = promise.unchecked_into();
+    JsFuture::from(promise).await.is_ok()
 }
 
 /// Keeps only the tail of a growing reasoning text, so the panel always shows
@@ -116,7 +123,7 @@ pub fn writer(props: &WriterProps) -> Html {
         let summary_notice = summary_notice.clone();
         let summary_refresh = summary_refresh.clone();
         let seq = seq.clone();
-        let on_update = props.on_update.clone();
+        let on_summary = props.on_summary.clone();
         let story_snapshot = props.story.clone();
         let summary_refresh_requested = *summary_refresh;
         let deps = (
@@ -132,18 +139,21 @@ pub fn writer(props: &WriterProps) -> Html {
                 *guard
             };
             suggestions.set(SuggestState::Loading);
-            summary_notice.set(None);
+            // the summary notice is cleared when a new attempt starts, not
+            // here: this effect also reruns when an attempt ends, and
+            // clearing here would erase the failure message it just set
 
             let suggestions = suggestions.clone();
             let summary_notice = summary_notice.clone();
             let summary_refresh = summary_refresh.clone();
             let seq = seq.clone();
-            let on_update = on_update.clone();
+            let on_summary = on_summary.clone();
             let story_snapshot = story_snapshot.clone();
             let info = story_snapshot.info.clone();
             let summary = story_snapshot.summary.clone();
             let paragraphs = paragraphs.clone();
             let settings = settings.clone();
+            let seq_cleanup = seq.clone();
             let handle = Timeout::new(SUGGEST_DEBOUNCE_MS, move || {
                 let num = clamp_suggestions(settings.num_suggestions);
 
@@ -158,10 +168,11 @@ pub fn writer(props: &WriterProps) -> Html {
                             prompt::CONTEXT_CHAR_LIMIT,
                         ))
                 {
+                    summary_notice.set(None);
                     let summary_seq = seq.clone();
                     let summary_notice = summary_notice.clone();
                     let summary_story = story_snapshot.clone();
-                    let summary_update = on_update.clone();
+                    let summary_update = on_summary.clone();
                     let summary_settings = settings.clone();
                     let summary_paragraphs = paragraphs.clone();
                     let summary_refresh = summary_refresh.clone();
@@ -176,10 +187,11 @@ pub fn writer(props: &WriterProps) -> Html {
                                 if *summary_seq.borrow() != my {
                                     return;
                                 }
-                                let mut updated = summary_story.clone();
-                                updated.summary = summary::clamp_summary(&text);
-                                updated.summary_at = summary_paragraphs.len();
-                                summary_update.emit(updated);
+                                summary_update.emit((
+                                    summary_story.id.clone(),
+                                    summary::clamp_summary(&text),
+                                    summary_paragraphs.len(),
+                                ));
                                 summary_refresh.set(false);
                                 summary_notice.set(None);
                             }
@@ -187,10 +199,12 @@ pub fn writer(props: &WriterProps) -> Html {
                                 if *summary_seq.borrow() != my {
                                     return;
                                 }
-                                // keep the old summary, but pace retries by paragraphs
-                                let mut updated = summary_story.clone();
-                                updated.summary_at = summary_paragraphs.len();
-                                summary_update.emit(updated);
+                                // keep the old summary text, but pace retries by paragraphs
+                                summary_update.emit((
+                                    summary_story.id.clone(),
+                                    summary_story.summary.clone(),
+                                    summary_paragraphs.len(),
+                                ));
                                 summary_refresh.set(false);
                                 summary_notice.set(Some(
                                     "Story summary refresh failed — keeping the previous summary."
@@ -295,6 +309,9 @@ pub fn writer(props: &WriterProps) -> Html {
             });
             move || {
                 handle.cancel();
+                // a view unmount or dependency change must also invalidate
+                // requests already in flight, not only future ones
+                *seq_cleanup.borrow_mut() += 1;
             }
         });
     }
@@ -334,8 +351,18 @@ pub fn writer(props: &WriterProps) -> Html {
         }
     };
 
-    let editing_index = use_state(|| None::<usize>);
-    let draft_before_edit = use_state(String::new);
+    // a reload mid-edit restores the edit instead of duplicating the paragraph
+    let saved_edit = use_state(|| store::load_edit_state(&props.story.id));
+    let saved_before = (*saved_edit)
+        .as_ref()
+        .map(|state| state.before.clone())
+        .unwrap_or_default();
+    let saved_index = (*saved_edit)
+        .as_ref()
+        .filter(|state| state.index < props.story.paragraphs.len())
+        .map(|state| state.index);
+    let editing_index = use_state(|| saved_index);
+    let draft_before_edit = use_state(|| saved_before);
     let drafts_open = use_state(|| false);
     let composer_ref = use_node_ref();
 
@@ -377,6 +404,7 @@ pub fn writer(props: &WriterProps) -> Html {
             let restored_draft = (*draft_before_edit).clone();
             draft_failed.set(store::save_draft(&story_id, &restored_draft).is_err());
             draft.set(restored_draft);
+            let _ = store::clear_edit_state(&story_id);
             editing_index.set(None);
         }
     };
@@ -406,9 +434,24 @@ pub fn writer(props: &WriterProps) -> Html {
         let draft_before_edit = draft_before_edit.clone();
         let composer_ref = composer_ref.clone();
         Callback::from(move |(index, paragraph): (usize, String)| {
-            if (*editing_index).is_none() {
-                draft_before_edit.set((*draft).clone());
+            if let Some(current) = *editing_index
+                && current != index
+                && !confirm_dialog(&format!(
+                    "Discard your changes to paragraph {} and edit paragraph {} instead?",
+                    current + 1,
+                    index + 1
+                ))
+            {
+                return;
             }
+            let before = if (*editing_index).is_none() {
+                let current_draft = (*draft).clone();
+                draft_before_edit.set(current_draft.clone());
+                current_draft
+            } else {
+                (*draft_before_edit).clone()
+            };
+            let _ = store::save_edit_state(&story_id, &store::EditState { index, before });
             editing_index.set(Some(index));
             draft.set(paragraph.clone());
             draft_failed.set(store::save_draft(&story_id, &paragraph).is_err());
@@ -429,6 +472,7 @@ pub fn writer(props: &WriterProps) -> Html {
             let restored_draft = (*draft_before_edit).clone();
             draft_failed.set(store::save_draft(&story_id, &restored_draft).is_err());
             draft.set(restored_draft);
+            let _ = store::clear_edit_state(&story_id);
             editing_index.set(None);
         })
     };
@@ -436,16 +480,23 @@ pub fn writer(props: &WriterProps) -> Html {
     let on_save_draft = {
         let draft = draft.clone();
         let draft_failed = draft_failed.clone();
+        let editing_index = editing_index.clone();
         let snapshot = props.story.clone();
         let on_update = props.on_update.clone();
         let story_id = props.story.id.clone();
         Callback::from(move |_| {
+            // while editing a paragraph the composer holds that paragraph, not
+            // a new snippet: stashing it as a draft would lose the edit context
+            if (*editing_index).is_some() {
+                return;
+            }
             let saved_draft = (*draft).clone();
             if saved_draft.trim().is_empty() {
                 return;
             }
             let mut story = snapshot.clone();
             story.drafts.push(saved_draft);
+            story.touch(now_ms());
             on_update.emit(story);
             draft_failed.set(store::save_draft(&story_id, "").is_err());
             draft.set(String::new());
@@ -567,33 +618,33 @@ pub fn writer(props: &WriterProps) -> Html {
 
             <div class="writer-meta">
                 if !props.story.info.genre.trim().is_empty() {
-                    <span class="chip static">{ props.story.info.genre.clone() }</span>
+                    <span class="chip static" dir={text_direction(&props.story.info.genre)}>{ props.story.info.genre.clone() }</span>
                 }
                 if !props.story.info.tone.trim().is_empty() {
-                    <span class="chip static">{ props.story.info.tone.clone() }</span>
+                    <span class="chip static" dir={text_direction(&props.story.info.tone)}>{ props.story.info.tone.clone() }</span>
                 }
                 <span>{ format!("{} words", props.story.word_count()) }</span>
                 <span>{ format_updated(now, props.story.updated_at) }</span>
             </div>
 
-            if !props.story.info.premise.trim().is_empty() {
-                <p class="writer-premise" dir={text_direction(&props.story.info.premise)}>
-                    { props.story.info.premise.clone() }
-                </p>
-            }
-
-            if let Some(notice) = (*summary_notice).clone() {
-                <p class="hint summary-notice" role="status">{ notice }</p>
-            }
-
-            if *draft_failed {
-                <p class="hint summary-notice" role="alert">
-                    { "Your in-progress draft could not be saved in this browser; keep this page open or copy your text." }
-                </p>
-            }
-
             <div class="writer-layout">
                 <div class="writer-main">
+                    if !props.story.info.premise.trim().is_empty() {
+                        <p class="writer-premise" dir={text_direction(&props.story.info.premise)}>
+                            <span class="premise-text">{ props.story.info.premise.clone() }</span>
+                        </p>
+                    }
+
+                    if let Some(notice) = (*summary_notice).clone() {
+                        <p class="hint summary-notice" role="status">{ notice }</p>
+                    }
+
+                    if *draft_failed {
+                        <p class="hint summary-notice" role="alert">
+                            { "Your in-progress draft could not be saved in this browser; keep this page open or copy your text." }
+                        </p>
+                    }
+
                     <section class="reading" aria-label="Story so far">
                         if props.story.paragraphs.is_empty() {
                             <div class="reading-empty">
@@ -660,7 +711,7 @@ pub fn writer(props: &WriterProps) -> Html {
                                     class="btn ghost small draft-button"
                                     title="Save current text as a draft and clear the input"
                                     onclick={on_save_draft}
-                                    disabled={draft.trim().is_empty()}
+                                    disabled={draft.trim().is_empty() || (*editing_index).is_some()}
                                 >
                                     { "Draft" }
                                 </button>
@@ -670,6 +721,7 @@ pub fn writer(props: &WriterProps) -> Html {
                                     title="Show drafts saved for this story"
                                     onclick={on_toggle_drafts}
                                     aria-expanded={if *drafts_open { "true" } else { "false" }}
+                                    aria-controls="drafts-panel"
                                 >
                                     { format!("Drafts ({})", props.story.drafts.len()) }
                                 </button>
@@ -701,7 +753,7 @@ pub fn writer(props: &WriterProps) -> Html {
                         </p>
 
                         if *drafts_open {
-                            <section class="drafts-panel" aria-label="Saved drafts">
+                            <section class="drafts-panel" id="drafts-panel" aria-label="Saved drafts">
                                 <div class="drafts-head">
                                     <h3>{ "Drafts for this story" }</h3>
                                     <span>{ format!("{} saved", props.story.drafts.len()) }</span>
@@ -751,6 +803,7 @@ pub fn writer(props: &WriterProps) -> Html {
                             <SuggestList
                                 items={items.clone()}
                                 offline={*offline}
+                                accept_disabled={(*editing_index).is_some()}
                                 error={None::<String>}
                                 copied_idx={*copied_idx}
                                 copy_failed_idx={*copy_failed_idx}
@@ -763,6 +816,7 @@ pub fn writer(props: &WriterProps) -> Html {
                             <SuggestList
                                 items={items.clone()}
                                 offline={true}
+                                accept_disabled={(*editing_index).is_some()}
                                 error={Some(error.clone())}
                                 copied_idx={*copied_idx}
                                 copy_failed_idx={*copy_failed_idx}
@@ -878,7 +932,7 @@ fn writer_tools(props: &WriterToolsProps) -> Html {
 
     html! {
         <details class="writer-tools">
-            <summary class="btn ghost" aria-label="Display and writing options">
+            <summary class="btn ghost" aria-label="Aa Options — display and writing options">
                 <span class="tools-glyph" aria-hidden="true">{ "Aa" }</span>
                 <span>{ "Options" }</span>
             </summary>
@@ -918,8 +972,8 @@ fn writer_tools(props: &WriterToolsProps) -> Html {
                         <input
                             id="tools-count"
                             type="number"
-                            min="1"
-                            max="8"
+                            min={MIN_SUGGESTIONS.to_string()}
+                            max={MAX_SUGGESTIONS.to_string()}
                             value={props.settings.num_suggestions.to_string()}
                             oninput={on_count}
                         />
@@ -930,9 +984,9 @@ fn writer_tools(props: &WriterToolsProps) -> Html {
                             <input
                                 id="tools-min"
                                 type="number"
-                                min="20"
-                                max="400"
-                                step="10"
+                                min={MIN_WORDS_FLOOR.to_string()}
+                                max={MIN_WORDS_CEIL.to_string()}
+                                step={WORD_STEP.to_string()}
                                 value={props.settings.min_words.to_string()}
                                 oninput={on_min}
                             />
@@ -942,9 +996,9 @@ fn writer_tools(props: &WriterToolsProps) -> Html {
                             <input
                                 id="tools-max"
                                 type="number"
-                                min="40"
-                                max="600"
-                                step="10"
+                                min={(MIN_WORDS_FLOOR + MIN_WORD_RANGE_GAP).to_string()}
+                                max={MAX_WORDS_CEIL.to_string()}
+                                step={WORD_STEP.to_string()}
                                 value={props.settings.max_words.to_string()}
                                 oninput={on_max}
                             />
@@ -984,21 +1038,40 @@ struct WaitingProps {
 #[function_component(WaitingPanel)]
 fn waiting_panel(props: &WaitingProps) -> Html {
     let seconds = use_state(|| 0u32);
+    // under reduced motion the rotating phrases and ticking clock are churn,
+    // not signalling: freeze on one static phrase (CSS kills the motion too)
+    let reduced_motion = use_state(|| {
+        web_sys::window()
+            .and_then(|window| window.match_media("(prefers-reduced-motion: reduce)").ok())
+            .flatten()
+            .map(|query| query.matches())
+            .unwrap_or(false)
+    });
     {
         let seconds = seconds.clone();
+        let reduced_motion = *reduced_motion;
         use_effect_with((), move |_| {
+            if reduced_motion {
+                return Box::new(|| {}) as Box<dyn FnOnce()>;
+            }
             let interval = Interval::new(1_000, move || seconds.set(*seconds + 1));
-            move || drop(interval)
+            Box::new(move || drop(interval)) as Box<dyn FnOnce()>
         });
     }
-    let phrase = WAITING_PHRASES[(*seconds as usize / 3) % WAITING_PHRASES.len()];
+    let phrase = if *reduced_motion {
+        "Generating suggestions…"
+    } else {
+        WAITING_PHRASES[(*seconds as usize / 3) % WAITING_PHRASES.len()]
+    };
 
     html! {
         <section class="suggestions waiting">
             <div class="suggest-head">
                 <h3>{ "Suggestions" }</h3>
                 <span class="thinking" aria-hidden="true"></span>
-                <span class="waiting-time" aria-hidden="true">{ format!("{}s", *seconds) }</span>
+                if !*reduced_motion {
+                    <span class="waiting-time" aria-hidden="true">{ format!("{}s", *seconds) }</span>
+                }
             </div>
             <div class="waiting-status">
                 <span class="waiting-dots" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -1026,7 +1099,13 @@ fn reasoning_panel(props: &ReasoningPanelProps) -> Html {
         let reasoning = props.reasoning.clone();
         use_effect_with(reasoning, move |_| {
             if let Some(body) = body_ref.cast::<web_sys::Element>() {
-                body.set_scroll_top(body.scroll_height());
+                // follow the stream only when the reader is already at the
+                // bottom; reading earlier reasoning must not be yanked away
+                let near_bottom = (body.scroll_top() + body.client_height()) as f64
+                    >= (body.scroll_height() - 48) as f64;
+                if near_bottom {
+                    body.set_scroll_top(body.scroll_height());
+                }
             }
             move || {}
         });
@@ -1103,6 +1182,9 @@ fn streaming_list(props: &StreamingProps) -> Html {
 pub struct SuggestListProps {
     pub items: Vec<String>,
     pub offline: bool,
+    /// A paragraph is being edited in place; accepting would append instead
+    /// of updating, so the button stays disabled with an explanation.
+    pub accept_disabled: bool,
     pub error: Option<String>,
     pub copied_idx: Option<usize>,
     pub copy_failed_idx: Option<usize>,
@@ -1157,6 +1239,8 @@ pub fn suggest_list(props: &SuggestListProps) -> Html {
                                 <div class="suggest-actions">
                                     <button
                                         class="btn primary"
+                                        disabled={props.accept_disabled}
+                                        title={if props.accept_disabled { "Finish editing the paragraph first" } else { "Append this continuation to the story" }}
                                         onclick={Callback::from(move |_| accept.emit(text_for_accept.clone()))}
                                     >
                                         { "Use this" }
@@ -1164,10 +1248,18 @@ pub fn suggest_list(props: &SuggestListProps) -> Html {
                                     <button
                                         class="btn ghost"
                                         onclick={Callback::from(move |_| copy.emit((i, text_for_copy.clone())))}
-                                        aria-live="polite"
                                     >
                                         { if copied { "Copied!" } else if copy_failed { "Copy failed" } else { "Copy" } }
                                     </button>
+                                    <span class="sr-only" role="status">
+                                        { if copied {
+                                            format!("Suggestion {} copied", i + 1)
+                                        } else if copy_failed {
+                                            format!("Copying suggestion {} failed", i + 1)
+                                        } else {
+                                            String::new()
+                                        } }
+                                    </span>
                                 </div>
                             </article>
                         }

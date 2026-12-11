@@ -156,19 +156,22 @@ pub fn build_user_prompt(
 /// Pulls `{"suggestions": [...]}` out of an AI reply (possibly wrapped in prose
 /// or code fences), falling back to blank-line-separated paragraphs.
 pub fn extract_suggestions(raw: &str) -> Option<Vec<String>> {
-    if let Some(object) = first_json_object(raw)
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&object)
-        && let Some(items) = value.get("suggestions").and_then(|v| v.as_array())
-    {
-        let collected: Vec<String> = items
-            .iter()
-            .filter_map(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-        if !collected.is_empty() {
-            return Some(collected);
+    // prose before the JSON may contain brace examples of its own; the reply
+    // is the first object that actually carries a suggestions array
+    for object in json_objects(raw) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&object)
+            && let Some(items) = value.get("suggestions").and_then(|v| v.as_array())
+        {
+            let collected: Vec<String> = items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !collected.is_empty() {
+                return Some(collected);
+            }
         }
     }
 
@@ -237,15 +240,37 @@ fn parse_string_array(body: &str) -> (Vec<String>, Option<String>) {
                     match chars[i + 1] {
                         'n' => text.push('\n'),
                         't' => text.push('\t'),
+                        'r' => text.push('\r'),
+                        'b' => text.push('\u{0008}'),
+                        'f' => text.push('\u{000C}'),
                         '"' => text.push('"'),
                         '\\' => text.push('\\'),
+                        '/' => text.push('/'),
                         'u' => {
                             if i + 5 < chars.len() {
                                 let hex: String = chars[i + 2..i + 6].iter().collect();
-                                if let Ok(code) = u32::from_str_radix(&hex, 16)
-                                    && let Some(ch) = char::from_u32(code)
-                                {
-                                    text.push(ch);
+                                if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                                    // a high surrogate is only half a character:
+                                    // pair it with the low surrogate that follows
+                                    if (0xD800..0xDC00).contains(&code)
+                                        && i + 11 < chars.len()
+                                        && chars[i + 6] == '\\'
+                                        && chars[i + 7] == 'u'
+                                    {
+                                        let low_hex: String = chars[i + 8..i + 12].iter().collect();
+                                        if let Ok(low) = u32::from_str_radix(&low_hex, 16)
+                                            && (0xDC00..0xE000).contains(&low)
+                                        {
+                                            let scalar =
+                                                0x1_0000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                            if let Some(ch) = char::from_u32(scalar) {
+                                                text.push(ch);
+                                            }
+                                            i += 6;
+                                        }
+                                    } else if let Some(ch) = char::from_u32(code) {
+                                        text.push(ch);
+                                    }
                                 }
                                 i += 4;
                             }
@@ -270,16 +295,18 @@ fn parse_string_array(body: &str) -> (Vec<String>, Option<String>) {
                 items.push(text.trim().to_string());
             }
         } else {
-            return (items, Some(text));
+            // a just-opened string is not a visible "writing" card yet
+            return (items, (!text.is_empty()).then_some(text));
         }
     }
     (items, None)
 }
 
-/// Returns the first balanced JSON object in the text, string-aware so braces
-/// inside string values do not cut it short.
-fn first_json_object(raw: &str) -> Option<String> {
+/// Returns every balanced JSON object in the text, string-aware so braces
+/// inside string values do not cut one short.
+fn json_objects(raw: &str) -> Vec<String> {
     let chars: Vec<char> = raw.chars().collect();
+    let mut objects = Vec::new();
     let mut depth = 0usize;
     let mut start = None;
     let mut in_string = false;
@@ -306,15 +333,16 @@ fn first_json_object(raw: &str) -> Option<String> {
             }
             '}' if depth > 0 => {
                 depth -= 1;
-                if depth == 0 {
-                    let end = i;
-                    return Some(chars[start?..=end].iter().collect());
+                if depth == 0
+                    && let Some(object_start) = start.take()
+                {
+                    objects.push(chars[object_start..=i].iter().collect());
                 }
             }
             _ => {}
         }
     }
-    None
+    objects
 }
 
 #[cfg(test)]
@@ -542,6 +570,34 @@ mod tests {
             vec!["line\none \"quoted\"".to_string(), "two".to_string()]
         );
         assert_eq!(partial, None);
+    }
+
+    #[test]
+    fn suggestion_stream_decodes_surrogate_pairs_and_control_escapes() {
+        let mut stream = SuggestionStream::default();
+        stream.push("{\"suggestions\": [\"a\\rb\\fc\\bd \\ud83d\\ude00 face\", \"next");
+        let (items, partial) = stream.snapshot();
+        assert_eq!(items, vec!["a\rb\u{000C}c\u{0008}d 😀 face".to_string()]);
+        assert_eq!(partial.as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn suggestion_stream_keeps_an_just_opened_string_hidden() {
+        let mut stream = SuggestionStream::default();
+        stream.push(r#"{"suggestions": ["done", ""#);
+        let (items, partial) = stream.snapshot();
+        assert_eq!(items, vec!["done".to_string()]);
+        assert_eq!(partial, None);
+    }
+
+    #[test]
+    fn extract_skips_brace_examples_before_the_reply_object() {
+        let raw = "For example {\"shape\": {}} — here is yours: \
+                   {\"suggestions\": [\"Real one.\"]}";
+        assert_eq!(
+            extract_suggestions(raw),
+            Some(vec!["Real one.".to_string()])
+        );
     }
 
     #[test]

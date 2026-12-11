@@ -2,6 +2,9 @@ use crate::domain::{Appearance, Settings, Story};
 use serde::{Deserialize, Serialize};
 
 pub const STORIES_KEY: &str = "novelist:stories";
+/// A stories payload that fails to decode is copied here before any write can
+/// replace the library, so a recoverable novel is never silently overwritten.
+pub const CORRUPT_STORIES_BACKUP_KEY: &str = "novelist:stories:corrupt-backup";
 pub const SETTINGS_KEY: &str = "novelist:settings";
 pub const THEME_KEY: &str = "novelist:theme";
 pub const APPEARANCE_KEY: &str = "novelist:appearance";
@@ -11,10 +14,25 @@ pub fn encode_stories(stories: &[Story]) -> Result<String, serde_json::Error> {
     serde_json::to_string(stories)
 }
 
-/// Tolerates missing or corrupt data: a broken payload degrades to an empty
-/// library instead of breaking the app on load.
+/// Tolerates missing or corrupt data. One story that no longer matches the
+/// schema must not poison the whole library, so a failed whole-array decode
+/// falls back to salvaging the stories that still parse.
 pub fn decode_stories(raw: &str) -> Vec<Story> {
-    serde_json::from_str(raw).unwrap_or_default()
+    if let Ok(stories) = serde_json::from_str::<Vec<Story>>(raw) {
+        return stories;
+    }
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| serde_json::from_value::<Story>(item.clone()).ok())
+        .collect()
+}
+
+/// Whether a raw stories payload decodes as a whole array.
+pub fn stories_payload_is_intact(raw: &str) -> bool {
+    serde_json::from_str::<Vec<Story>>(raw).is_ok()
 }
 
 pub fn encode_settings(settings: &Settings) -> Result<String, serde_json::Error> {
@@ -54,7 +72,10 @@ pub struct ModelCache {
 }
 
 pub fn models_cache_key(base_url: &str) -> String {
-    format!("{MODELS_CACHE_PREFIX}{}", base_url.trim())
+    format!(
+        "{MODELS_CACHE_PREFIX}{}",
+        base_url.trim().trim_end_matches('/')
+    )
 }
 
 pub fn encode_models_cache(cache: &ModelCache) -> Result<String, serde_json::Error> {
@@ -83,10 +104,41 @@ fn storage() -> Option<web_sys::Storage> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn load_stories() -> Vec<Story> {
-    storage()
-        .and_then(|s| s.get_item(STORIES_KEY).ok().flatten())
-        .map(|raw| decode_stories(&raw))
-        .unwrap_or_default()
+    let Some(storage) = storage() else {
+        return Vec::new();
+    };
+    let Some(raw) = storage.get_item(STORIES_KEY).ok().flatten() else {
+        return Vec::new();
+    };
+    // Preserve a payload that does not decode whole before the first autosave
+    // can write the salvaged subset over it.
+    if !stories_payload_is_intact(&raw)
+        && storage
+            .get_item(CORRUPT_STORIES_BACKUP_KEY)
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        let _ = storage.set_item(CORRUPT_STORIES_BACKUP_KEY, &raw);
+    }
+    decode_stories(&raw)
+}
+
+/// The raw payload quarantined at load, when the stored library did not
+/// decode whole; the app surfaces this instead of an empty library.
+#[cfg(target_arch = "wasm32")]
+pub fn quarantined_stories_payload() -> Option<String> {
+    storage().and_then(|s| {
+        s.get_item(CORRUPT_STORIES_BACKUP_KEY)
+            .ok()
+            .flatten()
+            .filter(|raw| !raw.trim().is_empty())
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn quarantined_stories_payload() -> Option<String> {
+    None
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -244,6 +296,70 @@ pub fn load_draft(_story_id: &str) -> String {
     String::new()
 }
 
+const EDIT_PREFIX: &str = "novelist:edit:";
+
+pub fn edit_key(story_id: &str) -> String {
+    format!("{EDIT_PREFIX}{story_id}")
+}
+
+/// An in-flight paragraph edit. Persisted so a reload mid-edit restores the
+/// edit (and the text that was in progress before it) instead of silently
+/// turning the next submit into a duplicate paragraph.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct EditState {
+    pub index: usize,
+    pub before: String,
+}
+
+pub fn encode_edit_state(state: &EditState) -> Result<String, serde_json::Error> {
+    serde_json::to_string(state)
+}
+
+pub fn decode_edit_state(raw: Option<&str>) -> Option<EditState> {
+    raw.and_then(|s| serde_json::from_str(s).ok())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn save_edit_state(story_id: &str, state: &EditState) -> Result<(), String> {
+    let payload = encode_edit_state(state).map_err(|e| e.to_string())?;
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    storage
+        .set_item(&edit_key(story_id), &payload)
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_edit_state(_story_id: &str, _state: &EditState) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn clear_edit_state(story_id: &str) -> Result<(), String> {
+    let storage = storage().ok_or_else(|| "Browser storage is unavailable.".to_string())?;
+    storage
+        .remove_item(&edit_key(story_id))
+        .map_err(|e| format!("{e:?}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_edit_state(_story_id: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_edit_state(story_id: &str) -> Option<EditState> {
+    decode_edit_state(
+        storage()
+            .and_then(|s| s.get_item(&edit_key(story_id)).ok().flatten())
+            .as_deref(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_edit_state(_story_id: &str) -> Option<EditState> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +396,32 @@ mod tests {
         assert!(decode_stories("").is_empty());
         assert!(decode_stories("not json").is_empty());
         assert!(decode_stories("{\"oops\":1}").is_empty());
+    }
+
+    #[test]
+    fn one_broken_story_does_not_poison_the_library() {
+        let stories = sample_stories();
+        let mut items: Vec<serde_json::Value> = stories
+            .iter()
+            .map(|s| serde_json::to_value(s).expect("serialize"))
+            .collect();
+        items.push(serde_json::json!({"id": 42, "nope": true}));
+        let raw = serde_json::Value::Array(items).to_string();
+        assert!(!stories_payload_is_intact(&raw));
+        assert_eq!(decode_stories(&raw), stories);
+    }
+
+    #[test]
+    fn edit_state_roundtrips_and_keys_are_namespaced() {
+        let state = EditState {
+            index: 3,
+            before: "half a sentence".to_string(),
+        };
+        let encoded = encode_edit_state(&state).expect("serialize");
+        assert_eq!(decode_edit_state(Some(&encoded)), Some(state));
+        assert_eq!(decode_edit_state(None), None);
+        assert_eq!(decode_edit_state(Some("garbage")), None);
+        assert!(edit_key("story-1").starts_with("novelist:edit:"));
     }
 
     #[test]

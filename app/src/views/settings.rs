@@ -1,7 +1,8 @@
 use crate::ai::{self, AiError, PRESETS};
 use crate::domain::{
-    Appearance, FONT_FAMILIES, FONT_SIZES, LINE_HEIGHTS, READING_WIDTHS, STYLES, Settings,
-    format_updated, now_ms,
+    Appearance, FONT_FAMILIES, FONT_SIZES, LINE_HEIGHTS, MAX_SUGGESTIONS, MAX_WORDS_CEIL,
+    MIN_SUGGESTIONS, MIN_WORD_RANGE_GAP, MIN_WORDS_CEIL, MIN_WORDS_FLOOR, READING_WIDTHS, STYLES,
+    Settings, WORD_STEP, format_updated, now_ms,
 };
 use crate::store::{self, ModelCache};
 use crate::views::controls::Segmented;
@@ -60,6 +61,7 @@ fn status_line(state: &TestState, has_key: bool) -> (&'static str, &'static str)
                     _ => "The provider refused the request.",
                 },
                 AiError::Parse => "The provider answered in an unexpected shape.",
+                AiError::ProviderMessage(_) => "The provider reported an error mid-stream.",
             },
         ),
     }
@@ -67,7 +69,7 @@ fn status_line(state: &TestState, has_key: bool) -> (&'static str, &'static str)
 
 fn error_tone(error: &AiError) -> &'static str {
     match error {
-        AiError::Status { code: 429, .. } | AiError::Parse => "warn",
+        AiError::Status { code: 429, .. } | AiError::Parse | AiError::ProviderMessage(_) => "warn",
         _ => "danger",
     }
 }
@@ -83,14 +85,16 @@ pub fn settings_view(props: &SettingsProps) -> Html {
     let max_words = use_state(|| props.settings.max_words.to_string());
     let style = use_state(|| props.settings.style.clone());
 
-    let models = use_state(|| {
-        store::load_models_cache(&props.settings.base_url)
-            .map(|cache| cache.models)
+    // one storage read seeds both the list and its timestamp
+    let initial_cache = use_state(|| store::load_models_cache(&props.settings.base_url));
+    let cached_models = (*initial_cache).clone();
+    let models = use_state(move || {
+        cached_models
+            .as_ref()
+            .map(|cache| cache.models.clone())
             .unwrap_or_default()
     });
-    let models_cached_at = use_state(|| {
-        store::load_models_cache(&props.settings.base_url).map(|cache| cache.fetched_at)
-    });
+    let models_cached_at = use_state(|| (*initial_cache).as_ref().map(|cache| cache.fetched_at));
     let models_loading = use_state(|| false);
     let models_error = use_state(|| None::<String>);
     let test_state = use_state(|| TestState::Idle);
@@ -447,8 +451,8 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                             <input
                                 id="settings-num"
                                 type="number"
-                                min="1"
-                                max="8"
+                                min={MIN_SUGGESTIONS.to_string()}
+                                max={MAX_SUGGESTIONS.to_string()}
                                 value={(*num_suggestions).clone()}
                                 oninput={text_input(&num_suggestions)}
                             />
@@ -458,9 +462,9 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                             <input
                                 id="settings-min"
                                 type="number"
-                                min="20"
-                                max="400"
-                                step="10"
+                                min={MIN_WORDS_FLOOR.to_string()}
+                                max={MIN_WORDS_CEIL.to_string()}
+                                step={WORD_STEP.to_string()}
                                 value={(*min_words).clone()}
                                 oninput={text_input(&min_words)}
                             />
@@ -470,9 +474,9 @@ pub fn settings_view(props: &SettingsProps) -> Html {
                             <input
                                 id="settings-max"
                                 type="number"
-                                min="40"
-                                max="600"
-                                step="10"
+                                min={(MIN_WORDS_FLOOR + MIN_WORD_RANGE_GAP).to_string()}
+                                max={MAX_WORDS_CEIL.to_string()}
+                                step={WORD_STEP.to_string()}
                                 value={(*max_words).clone()}
                                 oninput={text_input(&max_words)}
                             />
@@ -503,7 +507,7 @@ pub fn settings_view(props: &SettingsProps) -> Html {
 
                 <section class="settings-section">
                     <h2 class="section-title">{ "Reading & appearance" }</h2>
-                    <p class="hint">{ "These apply immediately, everywhere, and are remembered in this browser." }</p>
+                    <p class="hint">{ "These apply immediately, everywhere, and are remembered in this browser. Cancel does not undo this section — it only discards provider and writing changes." }</p>
                     <Segmented
                         label="Theme"
                         options={vec![("system", "Auto"), ("light", "Light"), ("dark", "Dark")]}
@@ -569,6 +573,7 @@ struct ModelPickerProps {
 fn model_picker(props: &ModelPickerProps) -> Html {
     let open = use_state(|| false);
     let filter = use_state(String::new);
+    let trigger_ref = use_node_ref();
 
     let toggle = {
         let open = open.clone();
@@ -576,7 +581,23 @@ fn model_picker(props: &ModelPickerProps) -> Html {
     };
     let close = {
         let open = open.clone();
-        Callback::from(move |_: MouseEvent| open.set(false))
+        let trigger_ref = trigger_ref.clone();
+        Callback::from(move |_: ()| {
+            open.set(false);
+            // closing unmounts the panel; focus must land back on the trigger
+            // instead of dropping to <body>
+            if let Some(button) = trigger_ref.cast::<web_sys::HtmlButtonElement>() {
+                let _ = button.focus();
+            }
+        })
+    };
+    let on_panel_keydown = {
+        let close = close.clone();
+        Callback::from(move |e: KeyboardEvent| {
+            if e.key() == "Escape" {
+                close.emit(());
+            }
+        })
     };
     let on_filter = {
         let filter = filter.clone();
@@ -604,10 +625,13 @@ fn model_picker(props: &ModelPickerProps) -> Html {
         <div class="model-picker">
             <button
                 type="button"
+                ref={trigger_ref}
                 class={classes!("model-trigger", props.model.trim().is_empty().then_some("empty"))}
                 onclick={toggle}
                 aria-haspopup="listbox"
+                aria-controls="model-listbox"
                 aria-expanded={open.to_string()}
+                onkeydown={on_panel_keydown.clone()}
             >
                 <span class="model-trigger-label">
                     { if props.model.trim().is_empty() { "Choose a model".to_string() } else { props.model.clone() } }
@@ -616,8 +640,8 @@ fn model_picker(props: &ModelPickerProps) -> Html {
             </button>
 
             if *open {
-                <div class="model-panel-backdrop" onclick={close.clone()}></div>
-                <div class="model-panel">
+                <div class="model-panel-backdrop" onclick={close.reform(|_| ())}></div>
+                <div class="model-panel" onkeydown={on_panel_keydown}>
                     <input
                         class="model-filter"
                         placeholder="Filter models…"
@@ -625,7 +649,7 @@ fn model_picker(props: &ModelPickerProps) -> Html {
                         oninput={on_filter}
                         aria-label="Filter models"
                     />
-                    <ul class="model-list" role="listbox" aria-label="Provider models">
+                    <ul class="model-list" id="model-listbox" role="listbox" aria-label="Provider models">
                         if visible.is_empty() {
                             <li class="model-empty">
                                 { if props.models.is_empty() {
@@ -642,15 +666,15 @@ fn model_picker(props: &ModelPickerProps) -> Html {
                             let id = (*m).clone();
                             let free = m.ends_with(":free");
                             html! {
-                                <li>
+                                <li role="none">
                                     <button
                                         type="button"
                                         role="option"
                                         aria-selected={selected.to_string()}
                                         class={classes!("model-option", selected.then_some("selected"))}
-                                        onclick={Callback::from(move |e: MouseEvent| {
+                                        onclick={Callback::from(move |_: MouseEvent| {
                                             on_select.emit(id.clone());
-                                            close.emit(e);
+                                            close.emit(());
                                         })}
                                     >
                                         <span class="model-option-id">{ (*m).clone() }</span>
@@ -679,7 +703,7 @@ fn model_picker(props: &ModelPickerProps) -> Html {
 fn parse_num_suggestions(raw: &str) -> usize {
     let max = crate::domain::MAX_SUGGESTIONS as i64;
     match raw.trim().parse::<i64>() {
-        Ok(value) => value.clamp(1, max) as usize,
+        Ok(value) => value.clamp(MIN_SUGGESTIONS as i64, max) as usize,
         Err(_) => Settings::default().num_suggestions,
     }
 }

@@ -1,4 +1,4 @@
-use crate::domain::StoryInfo;
+use crate::domain::{StoryInfo, text_direction};
 use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
 use yew::prelude::*;
 
@@ -124,6 +124,7 @@ pub fn setup(props: &SetupProps) -> Html {
                     <input
                         id="setup-title"
                         placeholder="e.g. The Locked Room"
+                        dir={text_direction(&title)}
                         value={(*title).clone()}
                         oninput={on_title}
                     />
@@ -134,14 +135,15 @@ pub fn setup(props: &SetupProps) -> Html {
                     <input
                         id="setup-author"
                         placeholder="e.g. AuthorName"
+                        dir={text_direction(&author)}
                         value={(*author).clone()}
                         oninput={on_author}
                     />
                 </div>
 
                 <div class="field">
-                    <label>{ "Genre" }</label>
-                    <div class="chip-row">
+                    <span class="field-label" id="genre-label">{ "Genre" }</span>
+                    <div class="chip-row" role="group" aria-labelledby="genre-label">
                         { for GENRES.iter().map(|g| {
                             let selected = *genre == *g;
                             let on_click = on_genre_chip.reform(move |_| (*g).to_string());
@@ -149,6 +151,7 @@ pub fn setup(props: &SetupProps) -> Html {
                                 <button
                                     type="button"
                                     class={classes!("chip", selected.then_some("selected"))}
+                                    aria-pressed={selected.to_string()}
                                     onclick={on_click}
                                 >
                                     { *g }
@@ -163,6 +166,7 @@ pub fn setup(props: &SetupProps) -> Html {
                     <textarea
                         id="setup-premise"
                         rows={4}
+                        dir={text_direction(&premise)}
                         placeholder="What is this story about?"
                         value={(*premise).clone()}
                         oninput={on_premise}
@@ -174,6 +178,7 @@ pub fn setup(props: &SetupProps) -> Html {
                     <div class="input-add">
                         <input
                             id="setup-character"
+                            dir={text_direction(&new_character)}
                             placeholder="Add a character name"
                             value={(*new_character).clone()}
                             oninput={on_new_character}
@@ -194,7 +199,7 @@ pub fn setup(props: &SetupProps) -> Html {
                                 let name = c.clone();
                                 let on_remove = on_remove_character.reform(move |_| name.clone());
                                 html! {
-                                    <span class="chip removable">
+                                    <span class="chip removable" dir={text_direction(c)}>
                                         { c.clone() }
                                         <button
                                             type="button"

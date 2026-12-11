@@ -1,6 +1,9 @@
-use crate::domain::{Story, format_updated, now_ms};
+use crate::domain::{Story, format_updated, now_ms, text_direction};
 use crate::export;
 use yew::prelude::*;
+
+/// How long the two-click delete stays armed before it disarms itself.
+const DELETE_CONFIRM_MS: u32 = 5_000;
 
 #[derive(Properties, PartialEq)]
 pub struct LibraryProps {
@@ -29,7 +32,15 @@ pub fn library(props: &LibraryProps) -> Html {
                 pending_delete.set(None);
                 on_delete.emit(id);
             } else {
-                pending_delete.set(Some(id));
+                pending_delete.set(Some(id.clone()));
+                let pending_delete = pending_delete.clone();
+                gloo_timers::callback::Timeout::new(DELETE_CONFIRM_MS, move || {
+                    // disarm only if this story is still the armed one
+                    if (*pending_delete).as_deref() == Some(id.as_str()) {
+                        pending_delete.set(None);
+                    }
+                })
+                .forget();
             }
         })
     };
@@ -57,7 +68,7 @@ pub fn library(props: &LibraryProps) -> Html {
                         class="btn ghost theme-toggle"
                         onclick={on_theme_click}
                         title={format!("Theme: {theme_label}. Click to change.")}
-                        aria-label={format!("Switch theme; current theme mode is {theme_label}")}
+                        aria-label={format!("Theme: {theme_label} — switch")}
                     >
                         <span aria-hidden="true">{ theme_icon }</span>
                         <span>{ theme_label }</span>
@@ -114,13 +125,15 @@ pub fn library(props: &LibraryProps) -> Html {
                         } else {
                             story.info.title.clone()
                         };
+                        let title_label = title.clone();
+                        let title_dir = text_direction(&title);
                         html! {
                             <article
                                 class="card"
                                 onclick={Callback::from(move |_| on_open_click.emit(open_id_click.clone()))}
                             >
                                 <div class="card-head">
-                                    <h2 class="card-title">
+                                    <h2 class="card-title" dir={title_dir}>
                                         <button
                                             type="button"
                                             class="card-title-button"
@@ -136,6 +149,11 @@ pub fn library(props: &LibraryProps) -> Html {
                                     <button
                                         type="button"
                                         class={classes!("btn", "danger", "ghost", deleting.then_some("confirm"))}
+                                        aria-label={if deleting {
+                                            format!("Confirm deletion of {title_label}")
+                                        } else {
+                                            format!("Delete {title_label}")
+                                        }}
                                         title={if deleting { "Click again to delete this story" } else { "Delete story" }}
                                         onclick={Callback::from(move |e: MouseEvent| {
                                             e.stop_propagation();
@@ -146,15 +164,16 @@ pub fn library(props: &LibraryProps) -> Html {
                                     </button>
                                 </div>
                                 if !story.info.genre.trim().is_empty() {
-                                    <span class="chip static">{ story.info.genre.clone() }</span>
+                                    <span class="chip static" dir={text_direction(&story.info.genre)}>{ story.info.genre.clone() }</span>
                                 }
                                 if !story.info.premise.trim().is_empty() {
-                                    <p class="card-premise">{ story.info.premise.clone() }</p>
+                                    <p class="card-premise" dir={text_direction(&story.info.premise)}>{ story.info.premise.clone() }</p>
                                 }
                                 <div class="card-actions">
                                     <button
                                         type="button"
                                         class="btn ghost small"
+                                        aria-label={format!("Export {title_label} as Markdown")}
                                         title="Download this story as a Markdown file"
                                         onclick={{
                                             let story = (*story).clone();
@@ -173,6 +192,7 @@ pub fn library(props: &LibraryProps) -> Html {
                                     <button
                                         type="button"
                                         class="btn ghost small"
+                                        aria-label={format!("Print {title_label} as PDF")}
                                         title="Open a printable page; choose “Save as PDF” in the print dialog"
                                         onclick={{
                                             let story = (*story).clone();

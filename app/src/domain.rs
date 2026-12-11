@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
@@ -32,8 +34,11 @@ impl Story {
     pub fn new(info: StoryInfo, now_ms: f64) -> Self {
         static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
         let serial = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        // the per-session serial alone would repeat a same-millisecond id after
+        // a reload; a random hasher key makes collisions unrelated to the clock
+        let bits = RandomState::new().hash_one(0u8);
         Self {
-            id: format!("story-{}-{serial}", now_ms as u64),
+            id: format!("story-{}-{serial}-{bits:08x}", now_ms as u64),
             info,
             paragraphs: Vec::new(),
             summary: String::new(),
@@ -59,16 +64,22 @@ impl Story {
 /// The largest suggestion count the settings UI offers; the offline engine is
 /// guaranteed to fill it, so the writer can always ask for the maximum.
 pub const MAX_SUGGESTIONS: usize = 8;
+pub const MIN_SUGGESTIONS: usize = 1;
 
 pub fn clamp_suggestions(count: usize) -> usize {
-    count.clamp(1, MAX_SUGGESTIONS)
+    count.clamp(MIN_SUGGESTIONS, MAX_SUGGESTIONS)
 }
+
+/// Step offered by the word-range inputs in Settings and the writer tools.
+pub const WORD_STEP: u32 = 10;
 
 pub const DEFAULT_MIN_WORDS: u32 = 100;
 pub const DEFAULT_MAX_WORDS: u32 = 200;
 pub const MIN_WORDS_FLOOR: u32 = 20;
 pub const MIN_WORDS_CEIL: u32 = 400;
 pub const MAX_WORDS_CEIL: u32 = 600;
+/// The longest option must stay usable even at the shortest floor.
+pub const MIN_WORD_RANGE_GAP: u32 = 20;
 
 /// Writing styles offered for AI suggestions, as `(id, label)`.
 pub const STYLES: [(&str, &str); 5] = [
@@ -133,7 +144,9 @@ impl Settings {
         self.num_suggestions = clamp_suggestions(self.num_suggestions);
         self.style = sanitize_style(&self.style);
         self.min_words = self.min_words.clamp(MIN_WORDS_FLOOR, MIN_WORDS_CEIL);
-        self.max_words = self.max_words.clamp(MIN_WORDS_FLOOR + 20, MAX_WORDS_CEIL);
+        self.max_words = self
+            .max_words
+            .clamp(MIN_WORDS_FLOOR + MIN_WORD_RANGE_GAP, MAX_WORDS_CEIL);
         if self.max_words < self.min_words {
             self.max_words = self.min_words;
         }
@@ -212,9 +225,13 @@ fn sanitize_choice(value: &str, allowed: &[&str], fallback: &str) -> String {
 /// digits win for `rtl`. Punctuation, symbols and ASCII digits are skipped
 /// because they carry no direction on their own.
 pub fn text_direction(text: &str) -> &'static str {
+    // Arabic-Indic digits are weak-direction like ASCII digits: they only
+    // decide when no strong character follows them.
+    let mut saw_arabic_digit = false;
     for ch in text.chars() {
         if is_arabic_digit(ch) {
-            return "rtl";
+            saw_arabic_digit = true;
+            continue;
         }
         if ch.is_ascii_digit() {
             continue;
@@ -224,7 +241,7 @@ pub fn text_direction(text: &str) -> &'static str {
         }
         // whitespace, punctuation and symbols: no direction signal
     }
-    "ltr"
+    if saw_arabic_digit { "rtl" } else { "ltr" }
 }
 
 fn is_arabic_digit(ch: char) -> bool {
@@ -232,12 +249,22 @@ fn is_arabic_digit(ch: char) -> bool {
 }
 
 fn is_rtl_char(ch: char) -> bool {
+    // ranges hold right-to-left blocks only; the supplementary blocks also
+    // contain left-to-right scripts, so they are listed block by block
     matches!(ch as u32,
-        0x0590..=0x08FF     // Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan, Mandaic
+        0x0590..=0x08FF     // Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan, Mandaic and supplements
         | 0xFB1D..=0xFDFF   // Hebrew and Arabic presentation forms
         | 0xFE70..=0xFEFF   // Arabic presentation forms-B
-        | 0x10800..=0x10FFF // historic RTL scripts
-        | 0x1E800..=0x1EFFF // Adlam and other supplementary RTL scripts
+        | 0x10840..=0x108AF // Imperial Aramaic, Palmyrene, Nabataean
+        | 0x108E0..=0x108FF // Hatran
+        | 0x10900..=0x1091F // Phoenician
+        | 0x10A00..=0x10A5F // Kharoshthi, Old South Arabian
+        | 0x10B60..=0x10B7F // Pahlavi
+        | 0x10C80..=0x10CFF // Old Hungarian
+        | 0x10D00..=0x10D8F // Hanifi Rohingya
+        | 0x10E80..=0x10EBF // Yezidi
+        | 0x10F00..=0x10F2F // Old Persian
+        | 0x1E900..=0x1E95F // Adlam
     )
 }
 
@@ -449,9 +476,12 @@ mod tests {
         assert_eq!(text_direction("«سلام»"), "rtl");
         assert_eq!(text_direction("123 سلام"), "rtl");
         assert_eq!(text_direction("42 The answer."), "ltr");
-        // Arabic-Indic and Persian digits count as RTL on their own.
+        // Arabic-Indic and Persian digits count as RTL on their own…
         assert_eq!(text_direction("۱۲۳"), "rtl");
         assert_eq!(text_direction("١٢٣"), "rtl");
+        // …but they are weak: a strong letter after them decides instead.
+        assert_eq!(text_direction("۱۲۳ hello"), "ltr");
+        assert_eq!(text_direction("123 سلام"), "rtl");
         // Empty or directionless text defaults to LTR.
         assert_eq!(text_direction(""), "ltr");
         assert_eq!(text_direction("… !?"), "ltr");

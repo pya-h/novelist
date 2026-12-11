@@ -17,12 +17,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use yew::prelude::*;
 
-const AUTOSAVE_DEBOUNCE_MS: u32 = 800;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutosaveState {
     Saved,
-    Saving,
     Failed,
 }
 
@@ -42,70 +39,74 @@ fn app() -> Html {
     let settings_error = use_state(|| None::<String>);
     let theme = use_state(store::load_theme);
     let appearance = use_state(store::load_appearance);
+    let load_notice = use_state(|| {
+        store::quarantined_stories_payload().map(|_| {
+            "Some saved stories could not be read whole. The readable stories were \
+             loaded, and the original saved data was preserved in this browser."
+                .to_string()
+        })
+    });
 
-    // Debounced autosave: the last write wins, and unmount cancels the timer.
+    // Stories are written through on every change: updates only happen on
+    // discrete user actions (accept, edit, draft, summary), never per
+    // keystroke, so there is no debounce window in which a crash could lose
+    // an accepted paragraph. The first effect run is the initial load.
     let autosave_initialized = use_mut_ref(|| false);
-    let save_pending = use_mut_ref(|| false);
+    // side failures from the same action (e.g. clearing a deleted story's
+    // draft) must survive into the state this write reports
+    let extra_save_failed = use_mut_ref(|| false);
     {
         let stories = stories.clone();
         let autosave = autosave.clone();
         let autosave_initialized = autosave_initialized.clone();
-        let save_pending = save_pending.clone();
+        let extra_save_failed = extra_save_failed.clone();
         use_effect_with((*stories).clone(), move |stories| {
             if !*autosave_initialized.borrow() {
                 *autosave_initialized.borrow_mut() = true;
                 return Box::new(move || {}) as Box<dyn FnOnce()>;
             }
-
-            let snapshot = stories.clone();
-            *save_pending.borrow_mut() = true;
-            autosave.set(AutosaveState::Saving);
-            let autosave = autosave.clone();
-            let save_pending = save_pending.clone();
-            let handle = gloo_timers::callback::Timeout::new(AUTOSAVE_DEBOUNCE_MS, move || {
-                let result = store::save_stories(&snapshot);
-                let succeeded = result.is_ok();
-                *save_pending.borrow_mut() = !succeeded;
-                autosave.set(if succeeded {
-                    AutosaveState::Saved
-                } else {
-                    AutosaveState::Failed
-                });
+            let succeeded = store::save_stories(stories).is_ok()
+                && !std::mem::take(&mut *extra_save_failed.borrow_mut());
+            autosave.set(if succeeded {
+                AutosaveState::Saved
+            } else {
+                AutosaveState::Failed
             });
-            Box::new(move || {
-                handle.cancel();
-            }) as Box<dyn FnOnce()>
+            Box::new(move || {}) as Box<dyn FnOnce()>
         });
     }
 
-    // the debounce must not cost the last write when the tab goes away
+    // Another tab saves the same library; adopt its write instead of letting
+    // this tab's next save silently erase it.
     {
-        // cloned handles keep old snapshots; rebind pagehide as stories change
-        let autosave = autosave.clone();
-        let save_pending = save_pending.clone();
-        use_effect_with((*stories).clone(), move |stories| {
-            let snapshot = stories.clone();
-            let flush = Closure::<dyn FnMut()>::new(move || {
-                if !*save_pending.borrow() {
-                    return;
-                }
-                let result = store::save_stories(&snapshot);
-                let succeeded = result.is_ok();
-                *save_pending.borrow_mut() = !succeeded;
-                autosave.set(if succeeded {
-                    AutosaveState::Saved
-                } else {
-                    AutosaveState::Failed
-                });
-            });
+        let stories = stories.clone();
+        use_effect_with((), move |_| {
+            let listener = Closure::<dyn FnMut(web_sys::StorageEvent)>::new(
+                move |event: web_sys::StorageEvent| {
+                    if event.key().as_deref() != Some(store::STORIES_KEY) {
+                        return;
+                    }
+                    let Some(raw) = event.new_value() else {
+                        return;
+                    };
+                    let current = store::encode_stories(&stories).unwrap_or_default();
+                    if current != raw {
+                        stories.set(store::decode_stories(&raw));
+                    }
+                },
+            );
             if let Some(window) = web_sys::window() {
-                window.set_onpagehide(Some(flush.as_ref().unchecked_ref()));
+                let _ = window
+                    .add_event_listener_with_callback("storage", listener.as_ref().unchecked_ref());
             }
             move || {
                 if let Some(window) = web_sys::window() {
-                    window.set_onpagehide(None);
+                    let _ = window.remove_event_listener_with_callback(
+                        "storage",
+                        listener.as_ref().unchecked_ref(),
+                    );
                 }
-                drop(flush);
+                drop(listener);
             }
         });
     }
@@ -163,13 +164,13 @@ fn app() -> Html {
     let on_delete = {
         let stories = stories.clone();
         let view = view.clone();
-        let autosave = autosave.clone();
+        let extra_save_failed = extra_save_failed.clone();
         Callback::from(move |id: String| {
             let remaining: Vec<Story> = (*stories).iter().filter(|s| s.id != id).cloned().collect();
             stories.set(remaining);
-            // an orphaned draft would outlive its story
-            if store::save_draft(&id, "").is_err() {
-                autosave.set(AutosaveState::Failed);
+            // an orphaned draft or edit state would outlive its story
+            if store::save_draft(&id, "").is_err() || store::clear_edit_state(&id).is_err() {
+                *extra_save_failed.borrow_mut() = true;
             }
             if matches!(&*view, View::Writer(open) if *open == id) {
                 view.set(View::Library);
@@ -197,6 +198,28 @@ fn app() -> Html {
                 *existing = updated;
             }
             stories.set(next);
+        })
+    };
+
+    // A summary lands in the story as it currently stands, never in the
+    // snapshot the request started from.
+    let on_summary = {
+        let stories = stories.clone();
+        Callback::from(move |(id, summary, summary_at): (String, String, usize)| {
+            let mut next = (*stories).clone();
+            let changed = match next.iter_mut().find(|s| s.id == id) {
+                Some(existing)
+                    if existing.summary != summary || existing.summary_at != summary_at =>
+                {
+                    existing.summary = summary;
+                    existing.summary_at = summary_at;
+                    true
+                }
+                _ => false,
+            };
+            if changed {
+                stories.set(next);
+            }
         })
     };
 
@@ -273,17 +296,30 @@ fn app() -> Html {
 
     let autosave_label = match *autosave {
         AutosaveState::Saved => "Saved",
-        AutosaveState::Saving => "Saving…",
         AutosaveState::Failed => "Save failed",
     };
     let autosave_class = match *autosave {
         AutosaveState::Saved => "saved",
-        AutosaveState::Saving => "saving",
         AutosaveState::Failed => "failed",
+    };
+
+    let on_dismiss_load_notice = {
+        let load_notice = load_notice.clone();
+        Callback::from(move |_: MouseEvent| load_notice.set(None))
     };
 
     html! {
         <div class="app">
+            <a class="skip-link" href="#main">{ "Skip to content" }</a>
+            if let Some(notice) = (*load_notice).clone() {
+                <div class="error-banner" role="alert">
+                    <span>{ notice }</span>
+                    <button class="btn ghost" onclick={on_dismiss_load_notice}>
+                        { "Dismiss" }
+                    </button>
+                </div>
+            }
+            <main id="main">
             { match (&*view, writer_story) {
                 (View::Setup, _) => html! {
                     <Setup on_create={on_create} on_cancel={on_cancel_setup} />
@@ -308,6 +344,7 @@ fn app() -> Html {
                         on_appearance={on_appearance}
                         on_settings={on_quick_settings}
                         on_update={on_update}
+                        on_summary={on_summary}
                         on_back={on_back}
                     />
                 },
@@ -323,6 +360,7 @@ fn app() -> Html {
                     />
                 },
             } }
+            </main>
             <div
                 class={classes!("autosave-indicator", autosave_class)}
                 aria-live="polite"
